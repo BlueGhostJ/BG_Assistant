@@ -56,10 +56,10 @@ void SandboxMenu::showCommands() const
         lines << QString() << QStringLiteral("（没有解析到可启动的沙箱）");
     } else {
         for (const SandboxEntry &entry : m_entries) {
-            // 还原成 ini 里的原始写法（去掉引号），方便和配置文件逐行对照
+            // 还原成 ini 里的原始写法，方便和配置文件逐行对照（rawCommand 保留原引号）
             const QString iniValue = entry.program.isEmpty()
-                                         ? entry.rawPath
-                                         : entry.program + QLatin1Char('|') + entry.rawPath;
+                                         ? entry.rawCommand
+                                         : entry.program + QLatin1Char('|') + entry.rawCommand;
             lines << QString()
                   << QStringLiteral("[%1]").arg(entry.menuTitle)
                   << QStringLiteral("  ini : %1").arg(iniValue)

@@ -209,7 +209,10 @@ Chrome多开\
 - 按名字字母序排列（忽略大小写）；
 - **每次弹出菜单都会重新读取配置**，改完 ini 不用重启程序；
 - 没装 Sandboxie、或一个 `RunCommand` 都没配时，整个「沙箱」菜单不显示；
-- 菜单第一项「显示启动命令」会列出每个沙箱最终执行的命令行，排查启动问题时用。
+- 菜单第一项「显示启动命令」会列出每个沙箱最终执行的命令行，排查启动问题时用；
+- `RunCommand` 竖线后面可以**带参数**（和 Sandboxie-Plus 一致），例如用 `wscript.exe` 跑一个脚本：
+  `wstunnel|"C:\Windows\System32\wscript.exe" "D:\Programs\wstunnel\start-wstunnel.vbs"`。
+  参数里只有 `%BoxRoot%` 开头的会被映射，开关和普通宿主路径原样透传。
 
 沙箱配置里写的是**沙箱内的路径**，启动时会自动映射回真实路径：
 
@@ -218,6 +221,7 @@ Chrome多开\
 | `%BoxRoot%\drive\C\Program Files\WeGame\wegame.exe` | `C:\Program Files\WeGame\wegame.exe` |
 | `%BoxRoot%\user\current\AppData\Local\Programs\Apifox\Apifox.exe` | `C:\Users\<你的用户名>\AppData\Local\Programs\Apifox\Apifox.exe` |
 | `D:\Programs\WinMerge\WinMergeU.exe` | 原样使用（本来就是真实路径） |
+| `"C:\Windows\System32\wscript.exe" "D:\Programs\wstunnel\start-wstunnel.vbs"` | 程序 + 参数，都原样传（脚本不是沙箱内路径，不映射） |
 
 即：`%BoxRoot%\drive\<盘符>\...` → `<盘符>:\...`，`%BoxRoot%\user\current\...` → 当前用户目录，其余原样。
 

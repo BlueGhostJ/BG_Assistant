@@ -3,23 +3,27 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 // 一个沙箱的启动配置：来自 Sandboxie.ini 某个节里的一条 RunCommand。
 //
-// 配置文件里的写法是「键|路径」，路径落在沙箱内部布局上，例：
+// 配置文件里的写法是「键|命令行」，命令行可以带参数（和 Sandboxie-Plus 里一致）：
 //     RunCommand=wegame.exe|"%BoxRoot%\drive\C\Program Files (x86)\WeGame\wegame.exe"
-// 实际执行时要把沙箱布局反向映射回真实路径，再用 SandMan 拉起：
-//     "C:\Program Files\Sandboxie-Plus\SandMan.exe" /box:WeGame "C:\Program Files (x86)\WeGame\wegame.exe"
+//     RunCommand=wstunnel|"C:\Windows\System32\wscript.exe" "D:\Programs\wstunnel\start-wstunnel.vbs"
+// 实际执行时把沙箱布局反向映射回真实路径，再用 SandMan 拉起：
+//     "C:\Program Files\Sandboxie-Plus\SandMan.exe" /box:wstunnel "C:\Windows\System32\wscript.exe" "D:\Programs\wstunnel\start-wstunnel.vbs"
 struct SandboxEntry
 {
-    QString boxName;      // 节名，即沙箱名（方括号内的文本）
-    QString menuTitle;    // 菜单项显示名：该节只有一条 RunCommand 时就是沙箱名，
-                          // 有多条时是「沙箱名|键名」，否则同名项分不清
-    QString program;      // RunCommand 竖线前的键（可执行文件名），仅用于展示排查
-    QString rawPath;      // 竖线后的原始路径，未做任何映射
-    QString targetPath;   // 映射到真实文件系统后的程序路径
-    QString commandLine;  // 完整命令行，展示用；与 launch() 传给 SandMan 的参数一致
+    QString boxName;       // 节名，即沙箱名（方括号内的文本）
+    QString menuTitle;     // 菜单项显示名：该节只有一条 RunCommand 时就是沙箱名，
+                           // 有多条时是「沙箱名|键名」，否则同名项分不清
+    QString program;       // RunCommand 竖线前的键（可执行文件名），仅用于展示排查
+    QString rawCommand;    // 竖线后的原始命令行，未做任何映射（保留引号，便于对照 ini）
+    QString targetPath;    // 映射成真实路径后的可执行文件
+    QStringList arguments; // 可执行文件之后的参数（%BoxRoot% 开头的已映射，其余原样）
+    QString commandLine;   // 完整命令行，展示用；与 launch() 传给 SandMan 的参数一致
 };
+
 
 namespace Sandboxie {
 

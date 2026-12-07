@@ -32,6 +32,51 @@ bool isGlobalSection(const QString &name)
            || name.startsWith(QLatin1String("UserSettings"), Qt::CaseInsensitive);
 }
 
+// 按 Windows 命令行规则切分：双引号内的空白不切分，引号本身不保留。
+// RunCommand 后面可以带参数，例如：
+//     "C:\Windows\System32\wscript.exe" "D:\Programs\wstunnel\start-wstunnel.vbs"
+QStringList splitCommandLine(const QString &value)
+{
+    QStringList tokens;
+    QString current;
+    bool inQuotes = false;
+
+    for (const QChar ch : value) {
+        if (ch == QLatin1Char('"')) {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (!inQuotes && ch.isSpace()) {
+            if (!current.isEmpty()) {
+                tokens << current;
+                current.clear();
+            }
+            continue;
+        }
+        current += ch;
+    }
+    if (!current.isEmpty())
+        tokens << current;
+
+    return tokens;
+}
+
+// 展示用：含空白的参数加引号，其它原样
+QString quoteIfSpace(const QString &text)
+{
+    if (text.contains(QLatin1Char(' ')) || text.contains(QLatin1Char('\t')))
+        return QLatin1Char('"') + text + QLatin1Char('"');
+    return text;
+}
+
+// 只有 %BoxRoot% 开头的参数才需要映射；开关、普通宿主路径一律原样传
+QString mapArgument(const QString &argument)
+{
+    if (argument.startsWith(QLatin1String("%BoxRoot%"), Qt::CaseInsensitive))
+        return Sandboxie::mapPath(argument);
+    return argument;
+}
+
 // Sandboxie 默认把 ini 写成 UTF-16 LE（带 BOM），但手工改过的文件可能是
 // UTF-16 BE 或不带 BOM 的 UTF-8 / 本地编码，这里统一兜住。
 QString decodeIni(const QByteArray &raw)
@@ -187,31 +232,47 @@ QList<SandboxEntry> Sandboxie::loadEntries(const QString &iniPath)
             continue;
 
         QString value = line.mid(equals + 1).trimmed();
-        QString program;
+        QString programKey;
         const qsizetype bar = value.indexOf(QLatin1Char('|'));
         if (bar >= 0) {
-            program = stripQuotes(value.left(bar));
-            value = value.mid(bar + 1);
+            programKey = stripQuotes(value.left(bar));
+            value = value.mid(bar + 1).trimmed();
         }
 
-        const QString rawPath = stripQuotes(value);
-        if (rawPath.isEmpty())
+        // 竖线后面是「可执行文件 + 可选参数」，原样留一份用于展示
+        const QString rawCommand = value;
+        const QStringList tokens = splitCommandLine(rawCommand);
+        if (tokens.isEmpty())
             continue;
 
+        const QString targetPath = mapPath(tokens.first());
+        if (targetPath.isEmpty())
+            continue;
+
+        QStringList arguments;
+        for (qsizetype i = 1; i < tokens.size(); ++i)
+            arguments << mapArgument(tokens.at(i));
+
         const QString boxKey = section.toLower();
-        const QString lineKey = boxKey + QLatin1Char('\n') + program.toLower()
-                                + QLatin1Char('\n') + rawPath.toLower();
+        const QString lineKey = boxKey + QLatin1Char('\n') + programKey.toLower()
+                                + QLatin1Char('\n') + rawCommand.toLower();
         if (seenLines.contains(lineKey))
             continue;
         seenLines.insert(lineKey);
 
         SandboxEntry entry;
         entry.boxName = section;
-        entry.program = program;
-        entry.rawPath = rawPath;
-        entry.targetPath = mapPath(rawPath);
-        entry.commandLine = QStringLiteral("\"%1\" /box:%2 \"%3\"")
-                                .arg(sandManPath(), entry.boxName, entry.targetPath);
+        entry.program = programKey;
+        entry.rawCommand = rawCommand;
+        entry.targetPath = targetPath;
+        entry.arguments = arguments;
+
+        QString commandLine = QLatin1Char('"') + sandManPath() + QStringLiteral("\" /box:")
+                              + entry.boxName + QLatin1Char(' ') + QLatin1Char('"')
+                              + targetPath + QLatin1Char('"');
+        for (const QString &argument : arguments)
+            commandLine += QLatin1Char(' ') + quoteIfSpace(argument);
+        entry.commandLine = commandLine;
 
         commandsPerBox[boxKey] += 1;
         entries.append(entry);
@@ -260,8 +321,9 @@ bool Sandboxie::launch(const SandboxEntry &entry, QString *errorOut)
     }
 
     // 参数拆成列表交给 Qt 拼命令行，路径里的空格不用自己转义；
-    // 展示用的 entry.commandLine 与这里的两个参数一一对应。
-    const QStringList arguments{QStringLiteral("/box:") + entry.boxName, entry.targetPath};
+    // 「可执行文件 + 参数」与展示用的 entry.commandLine 一一对应。
+    QStringList arguments{QStringLiteral("/box:") + entry.boxName, entry.targetPath};
+    arguments += entry.arguments;
     if (!QProcess::startDetached(exe, arguments)) {
         if (errorOut)
             *errorOut = QStringLiteral("启动沙箱「%1」失败：\n%2").arg(entry.boxName, entry.commandLine);
