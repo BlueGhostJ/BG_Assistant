@@ -264,11 +264,43 @@ void PortProxyForm::updateSelected()
             return;
         }
         if (!execute(PortProxyAction::Add, entry, &error)) {
-            m_selected = PortProxyEntry();
+            const QString addError = error;
+
+            // 新规则没加上，而旧规则已经被删掉了：立刻把旧规则加回去，别让一次失败的编辑
+            // 把原本能用的转发弄丢。回滚命令是否报成功都不算数，以重新查询到的列表为准。
+            QString rollbackError;
+            execute(PortProxyAction::Add, original, &rollbackError);
+
+            m_selected = original;
             refresh();
-            QMessageBox::warning(this, windowTitle(),
-                                 QStringLiteral("旧规则已删除，但新规则添加失败，这条转发现在不存在了。\n\n%1")
-                                     .arg(error));
+            const bool rollbackConfirmed = containsEntry(original);
+
+            if (rollbackConfirmed) {
+                setMessage(QStringLiteral("修改失败，已自动恢复原规则：%1").arg(portProxyText(original)),
+                           true);
+                QMessageBox::warning(
+                    this, windowTitle(),
+                    QStringLiteral("修改失败：新规则没有添加成功。\n\n"
+                                   "原规则已自动恢复，转发不受影响：\n%1\n\n"
+                                   "失败原因：%2")
+                        .arg(portProxyText(original), addError));
+                return;
+            }
+
+            // 未恢复成功时 refresh() 找不到原规则，会自动清掉选中状态
+            setMessage(QStringLiteral("修改失败，且自动恢复原规则失败：%1").arg(portProxyText(original)),
+                       true);
+            QMessageBox::warning(
+                this, windowTitle(),
+                QStringLiteral("修改失败：新规则没有添加成功，自动恢复原规则也失败了，"
+                               "这条转发现在不存在，请按下面的原参数手动重新添加。\n\n"
+                               "原规则：%1\n失败原因：%2\n\n"
+                               "恢复失败：%3")
+                    .arg(portProxyText(original),
+                         addError,
+                         rollbackError.isEmpty()
+                             ? QStringLiteral("命令已执行，但列表里没有找到原规则。")
+                             : rollbackError));
             return;
         }
         m_selected = entry;
