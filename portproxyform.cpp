@@ -69,7 +69,7 @@ PortProxyForm::PortProxyForm(QWidget *parent)
     ui->deleteButton->setAutoDefault(false);
     ui->closeButton->setAutoDefault(false);
 
-    connect(ui->refreshButton, &QPushButton::clicked, this, &PortProxyForm::refresh);
+    connect(ui->refreshButton, &QPushButton::clicked, this, [this]() { refresh(); });
     connect(ui->addButton, &QPushButton::clicked, this, &PortProxyForm::addProxy);
     connect(ui->updateButton, &QPushButton::clicked, this, &PortProxyForm::updateSelected);
     connect(ui->deleteButton, &QPushButton::clicked, this, &PortProxyForm::deleteSelected);
@@ -85,7 +85,7 @@ PortProxyForm::~PortProxyForm()
     delete ui;
 }
 
-void PortProxyForm::refresh()
+bool PortProxyForm::refresh()
 {
     const PortProxyEntry keep = m_selected;   // 刷新后尽量保住原来选中的那条
 
@@ -98,7 +98,7 @@ void PortProxyForm::refresh()
         updateButtons();
         updateServiceState();
         setMessage(error, true);
-        return;
+        return false;
     }
 
     m_entries = entries;
@@ -135,6 +135,7 @@ void PortProxyForm::refresh()
     updateServiceState();
     setMessage(entries.isEmpty() ? QStringLiteral("当前没有任何转发规则。")
                                  : QStringLiteral("共 %1 条转发规则。").arg(int(entries.size())));
+    return true;
 }
 
 void PortProxyForm::handleSelectionChanged()
@@ -165,7 +166,7 @@ void PortProxyForm::addProxy()
         return;
 
     // 同一个侦听端点只能有一条规则，重复添加会被 netsh 当成覆盖，这里先挡掉
-    if (containsEntry(entry)) {
+    if (containsEndpoint(entry)) {
         QMessageBox::warning(this, windowTitle(),
                              QStringLiteral("已存在侦听 %1:%2 的转发。\n"
                                             "要修改它，请在上方列表中选中该行再点「更新选中」。")
@@ -182,7 +183,11 @@ void PortProxyForm::addProxy()
     }
 
     m_selected = entry;
-    refresh();
+    if (!refresh()) {
+        QMessageBox::warning(this, windowTitle(),
+                             QStringLiteral("命令已执行，但读取转发列表失败，请点「刷新」确认是否添加成功。"));
+        return;
+    }
 
     if (!containsEntry(entry)) {
         QMessageBox::warning(this, windowTitle(),
@@ -267,15 +272,33 @@ void PortProxyForm::updateSelected()
             const QString addError = error;
 
             // 新规则没加上，而旧规则已经被删掉了：立刻把旧规则加回去，别让一次失败的编辑
-            // 把原本能用的转发弄丢。回滚命令是否报成功都不算数，以重新查询到的列表为准。
+            // 把原本能用的转发弄丢。回滚命令是否报成功都不算数，以重新查询到的完整规则为准。
             QString rollbackError;
             execute(PortProxyAction::Add, original, &rollbackError);
 
             m_selected = original;
-            refresh();
-            const bool rollbackConfirmed = containsEntry(original);
+            const bool queried = refresh();
 
-            if (rollbackConfirmed) {
+            // 连列表都没读上来：既不能宣布已恢复，也不能宣布没恢复
+            if (!queried) {
+                setMessage(QStringLiteral("修改失败，原规则是否恢复未能确认：%1")
+                               .arg(portProxyText(original)), true);
+                QMessageBox::warning(
+                    this, windowTitle(),
+                    QStringLiteral("修改失败：新规则没有添加成功。\n\n"
+                                   "已尝试把原规则加回去，但读取转发列表失败，无法确认是否恢复。\n"
+                                   "请点「刷新」确认原规则是否还在。\n\n"
+                                   "原规则：%1\n新规则失败原因：%2\n回滚结果：%3")
+                        .arg(portProxyText(original), addError,
+                             rollbackError.isEmpty()
+                                 ? QStringLiteral("命令已执行，但结果未确认。")
+                                 : rollbackError));
+                return;
+            }
+
+            // 必须连连接地址和端口一起比：只看监听端点的话，
+            // 「新规则其实写进去了、旧目标没恢复」会被误判成恢复成功
+            if (containsEntry(original)) {
                 setMessage(QStringLiteral("修改失败，已自动恢复原规则：%1").arg(portProxyText(original)),
                            true);
                 QMessageBox::warning(
@@ -287,30 +310,52 @@ void PortProxyForm::updateSelected()
                 return;
             }
 
-            // 未恢复成功时 refresh() 找不到原规则，会自动清掉选中状态
+            // 原规则没恢复：看看这个监听端点现在挂着的是不是新规则
+            if (containsEntry(entry)) {
+                // 新规则其实已经生效：不能对用户说「规则不存在」，要明说当前跑的是新目标
+                setMessage(QStringLiteral("修改失败：原规则未恢复，当前生效的是新规则 %1")
+                               .arg(portProxyText(entry)), true);
+                QMessageBox::warning(
+                    this, windowTitle(),
+                    QStringLiteral("修改失败：添加新规则时报错，但列表里已经出现新规则；"
+                                   "自动恢复原规则也没有成功，当前生效的是新规则。\n\n"
+                                   "当前生效：%1\n原规则：%2\n\n"
+                                   "添加新规则时的报错：%3\n恢复原规则时的报错：%4\n\n"
+                                   "请按原参数手动改回。")
+                        .arg(portProxyText(entry), portProxyText(original), addError,
+                             rollbackError.isEmpty()
+                                 ? QStringLiteral("命令已执行，但列表里没有找到完整的原规则。")
+                                 : rollbackError));
+                return;
+            }
+
             setMessage(QStringLiteral("修改失败，且自动恢复原规则失败：%1").arg(portProxyText(original)),
                        true);
             QMessageBox::warning(
                 this, windowTitle(),
                 QStringLiteral("修改失败：新规则没有添加成功，自动恢复原规则也失败了，"
                                "这条转发现在不存在，请按下面的原参数手动重新添加。\n\n"
-                               "原规则：%1\n失败原因：%2\n\n"
+                               "原规则：%1\n新规则失败原因：%2\n\n"
                                "恢复失败：%3")
                     .arg(portProxyText(original),
                          addError,
                          rollbackError.isEmpty()
-                             ? QStringLiteral("命令已执行，但列表里没有找到原规则。")
+                             ? QStringLiteral("命令已执行，但列表里没有找到完整的原规则。")
                              : rollbackError));
             return;
         }
         m_selected = entry;
     }
 
-    refresh();
+    if (!refresh()) {
+        QMessageBox::warning(this, windowTitle(),
+                             QStringLiteral("命令已执行，但读取转发列表失败，请点「刷新」确认修改结果。"));
+        return;
+    }
 
     if (!containsEntry(entry)) {
         QMessageBox::warning(this, windowTitle(),
-                             QStringLiteral("命令已执行，但列表里没有找到修改后的规则，请点「刷新」确认。"));
+                             QStringLiteral("命令已执行，但列表里没有找到修改后的完整规则，请点「刷新」确认。"));
         return;
     }
 
@@ -342,7 +387,11 @@ void PortProxyForm::deleteSelected()
     }
 
     m_selected = PortProxyEntry();
-    refresh();
+    if (!refresh()) {
+        QMessageBox::warning(this, windowTitle(),
+                             QStringLiteral("命令已执行，但读取转发列表失败，请点「刷新」确认是否删除成功。"));
+        return;
+    }
 
     if (containsEntry(original)) {
         QMessageBox::warning(this, windowTitle(),
@@ -389,16 +438,20 @@ bool PortProxyForm::readForm(PortProxyEntry *entry)
         return false;
     }
 
-    // 回环：转出去的连接又会命中自己的侦听，只会打成死循环
-    if (listenAddress.compare(connectAddress, Qt::CaseInsensitive) == 0 && listenPort == connectPort) {
+    // 回环检查：转出去的连接会再次命中自己的侦听，形成死循环
+    const bool samePort = listenPort == connectPort;
+
+    // 1) 侦听地址、端口与连接地址、端口完全相同。具体的本机 IP（如 192.168.1.10:8080 →
+    //    192.168.1.10:8080）同样走这一条：地址不管是 0.0.0.0、127.0.0.1 还是某块网卡的 IP，
+    //    自己转自己都必然自环（非本机 IP 的这个组合 netsh 本身也用不了）。
+    if (samePort && listenAddress.compare(connectAddress, Qt::CaseInsensitive) == 0) {
         QMessageBox::warning(this, windowTitle(),
-                             QStringLiteral("侦听地址、端口与连接地址、端口完全相同，连接会转回自己，请检查。"));
+                             QStringLiteral("侦听地址、端口与连接地址、端口完全相同，连接会转回自己，会形成死循环，请检查。"));
         return false;
     }
 
-    // 0.0.0.0 占的是本机所有 IP：同端口再转到本机任意地址（含 127.0.0.1）一样会连回自己
-    if (listenAddress == QLatin1String("0.0.0.0") && listenPort == connectPort
-        && isLocalIpv4Address(connectAddress)) {
+    // 2) 侦听 0.0.0.0 占的是本机所有 IP：同端口再转到本机任意地址（含 127.0.0.1 和各网卡 IP）一样会连回自己
+    if (samePort && listenAddress == QLatin1String("0.0.0.0") && isLocalIpv4Address(connectAddress)) {
         QMessageBox::warning(
             this, windowTitle(),
             QStringLiteral("这条规则会形成回环：\n\n"
@@ -442,6 +495,17 @@ bool PortProxyForm::selectEntry(const PortProxyEntry &entry)
 
 bool PortProxyForm::containsEntry(const PortProxyEntry &entry) const
 {
+    // 完整规则比较：监听端点 + 连接地址 + 连接端口，缺一项都可能把「只写了一半」误判成成功
+    for (const PortProxyEntry &item : m_entries) {
+        if (samePortProxyRule(item, entry))
+            return true;
+    }
+    return false;
+}
+
+bool PortProxyForm::containsEndpoint(const PortProxyEntry &entry) const
+{
+    // 只看监听端点：netsh 里同一侦听地址 + 端口只能有一条表项
     for (const PortProxyEntry &item : m_entries) {
         if (samePortProxyEndpoint(item, entry))
             return true;

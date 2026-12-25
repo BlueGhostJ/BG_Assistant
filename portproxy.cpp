@@ -220,6 +220,14 @@ bool samePortProxyEndpoint(const PortProxyEntry &a, const PortProxyEntry &b)
            && normalize(a.listenAddress).compare(normalize(b.listenAddress), Qt::CaseInsensitive) == 0;
 }
 
+bool samePortProxyRule(const PortProxyEntry &a, const PortProxyEntry &b)
+{
+    // 连接侧按原样比：主机名忽略大小写，端口必须一致
+    return samePortProxyEndpoint(a, b)
+           && a.connectAddress.compare(b.connectAddress, Qt::CaseInsensitive) == 0
+           && a.connectPort == b.connectPort;
+}
+
 IpHelperState ipHelperState()
 {
 #ifdef _WIN32

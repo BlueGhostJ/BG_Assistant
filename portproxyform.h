@@ -25,7 +25,9 @@ public:
     ~PortProxyForm() override;
 
 private slots:
-    void refresh();
+    // 重新查询并刷新列表。返回 false 表示 netsh 查询失败（此时 m_entries 为空，
+    // 调用方不能把「查不到」当成「规则不存在」，要做成功 / 失败 / 确实不存在三种区分）。
+    bool refresh();
     void addProxy();
     void updateSelected();
     void deleteSelected();
@@ -40,7 +42,10 @@ private:
     bool readForm(PortProxyEntry *entry);
     void fillForm(const PortProxyEntry &entry);
     bool selectEntry(const PortProxyEntry &entry);
+    // 列表里是否存在完全一致的规则（侦听端点 + 连接地址 + 连接端口），用于校验命令结果
     bool containsEntry(const PortProxyEntry &entry) const;
+    // 列表里是否已有规则占用该侦听端点（只看侦听地址 + 端口），用于判重
+    bool containsEndpoint(const PortProxyEntry &entry) const;
     bool execute(PortProxyAction action, const PortProxyEntry &entry, QString *error);
     void setMessage(const QString &text, bool warning = false);
     void updateButtons();

@@ -46,7 +46,13 @@ QStringList portProxyArguments(PortProxyAction action, const PortProxyEntry &ent
 PortProxyResult runPortProxyCommand(const QStringList &arguments);
 
 // 两条规则是否指向同一个侦听端点（即 netsh 里的同一条表项）。
+// 只比侦听地址 + 侦听端口，用于表格选中回填和「同端点只能有一条」的判断。
 bool samePortProxyEndpoint(const PortProxyEntry &a, const PortProxyEntry &b);
+
+// 两条规则是否完全一致：侦听端点相同，且连接地址、连接端口也相同。
+// 校验「添加 / 更新 / 回滚是否真的生效」必须用它——只比监听端点的话，
+// 新规则写进去了、旧目标没恢复，也会被误判成恢复成功。
+bool samePortProxyRule(const PortProxyEntry &a, const PortProxyEntry &b);
 
 // IP Helper 服务（iphlpsvc）：端口转发靠它真正去监听，服务没跑时规则存在也不生效。
 enum class IpHelperState
