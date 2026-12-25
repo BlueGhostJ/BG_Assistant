@@ -58,7 +58,9 @@ private:
     void *keyboardHook = nullptr;
     void *prevForegroundWindow = nullptr;
 
-    void installHooks();
+    // 安装低级键盘钩子。返回是否安装成功：失败时调用方必须中止锁屏，
+    // 不得进入「已锁定」状态，否则用户会误以为键盘拦截已生效。
+    bool installHooks();
     void removeHooks();
     void doUnlock();
     void keepScreenOn(bool on);

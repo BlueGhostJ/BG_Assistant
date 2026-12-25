@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QTimer>
 #include <QDebug>
+#include <QMessageBox>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QKeyEvent>
@@ -199,14 +200,25 @@ void LockScreen::paintEvent(QPaintEvent *event)
     painter.fillRect(rect(), QColor(0, 0, 0, 1));
 }
 
-void LockScreen::installHooks()
+bool LockScreen::installHooks()
 {
 #ifdef Q_OS_WIN
-    if (!keyboardHook) {
-        keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc,
-                                         GetModuleHandleW(nullptr), 0);
-        qDebug() << "低级键盘钩子安装:" << (keyboardHook ? "成功" : "失败");
+    if (keyboardHook)
+        return true;   // 已安装，无需重复安装
+
+    keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc,
+                                     GetModuleHandleW(nullptr), 0);
+    if (keyboardHook) {
+        qDebug() << "低级键盘钩子安装: 成功";
+        return true;
     }
+
+    const DWORD err = GetLastError();
+    qWarning() << "低级键盘钩子安装失败，错误码:" << err;
+    return false;
+#else
+    // 非 Windows：无键盘钩子，视作成功。
+    return true;
 #endif
 }
 
@@ -248,7 +260,19 @@ void LockScreen::showLockScreen()
         qApp->installEventFilter(this);
         grabKeyboard();
         grabMouse();
-        installHooks();
+        if (!installHooks()) {
+            // 键盘钩子安装失败：拦截键盘失败则锁屏无意义，绝不能进入「已锁定」状态，
+            // 否则用户会误以为键盘拦截已生效。清理已建立的捕获状态，提示用户并结束锁屏子进程。
+            releaseKeyboard();
+            releaseMouse();
+            qApp->removeEventFilter(this);
+            close();
+            qWarning() << "锁屏失败：键盘钩子未安装成功，已中止锁屏";
+            QMessageBox::warning(nullptr, QStringLiteral("神隐锁屏"),
+                                 QStringLiteral("键盘拦截启动失败，无法锁屏！"));
+            emit unlocked();   // 复用 unlocked 信号让锁屏子进程退出（锁屏失败同样需要结束进程）
+            return;
+        }
         mouseLockTimer->start();
         // 屏幕常亮为可选设置项（存 ini），仅在用户勾选时开启。
         if (lockScreenKeepScreenOn())
