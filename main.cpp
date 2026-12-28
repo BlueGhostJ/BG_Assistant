@@ -314,9 +314,9 @@ int main(int argc, char *argv[])
         QObject::connect(&startupConfirmTimer, &QTimer::timeout, &app, attemptStartupSignal);
         // 两级 0ms 调度确保事件循环已真正开始处理事件，再开始尝试发送启动确认。
         QTimer::singleShot(0, &app,
-                           [&app, startupEventName, passedDeadlineMs, &startupConfirmStarted,
-                            &startupConfirmDeadlineMs, &startupConfirmTimer,
-                            &attemptStartupSignal]() {
+                           [&app, startupEventName, passedDeadlineMs, &startupSignalSent,
+                            &startupConfirmStarted, &startupConfirmDeadlineMs,
+                            &startupConfirmTimer, &attemptStartupSignal]() {
             QTimer::singleShot(0, &app,
                                [startupEventName, passedDeadlineMs, &startupSignalSent,
                                 &startupConfirmStarted, &startupConfirmDeadlineMs,
