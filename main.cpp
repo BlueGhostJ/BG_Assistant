@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QMessageBox>
+#include <QNetworkProxyFactory>
 #include "updatecore.h"
 #include "chromemenu.h"
 #include "chromemultiopenform.h"
@@ -60,6 +61,11 @@ static void openPortProxyManager()
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+
+    // 让 Qt Network（检查更新、下载 Release 资产、下载校验文件）使用 Windows 系统代理设置。
+    // 仅依赖 Qt 默认行为不能保证读取系统代理（例如系统代理软件设置的 HTTP 代理）。
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
+
     const QStringList appArguments = app.arguments();
 
     // 单 EXE 双模式：更新模式必须在所有普通功能分支之前识别，

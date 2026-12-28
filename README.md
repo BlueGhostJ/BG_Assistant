@@ -69,7 +69,7 @@
 程序默认每 24 小时在后台检查一次 GitHub Release，也可以在托盘菜单里手动「检查更新」。流程：
 
 1. 通过 GitHub REST API 获取最新正式 Release（忽略 Draft / Prerelease），按数字版本号比较，
-   只有远端版本高于当前版本才会下载。
+   只有远端版本高于当前版本才会下载。检查更新与下载均通过 Qt Network 发起，已启用系统代理配置。
 2. 从 Release 资产中按文件名与当前架构选择 `BGAssistant.exe`（不下载 Source code ZIP），
    下载到 `%LOCALAPPDATA%\BGAssistant\Update\`，校验文件大小、SHA-256（优先使用 Release 的
    `digest`，没有则使用 Release 中的 SHA-256 校验文件）以及 PE 格式/架构。
