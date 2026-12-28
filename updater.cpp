@@ -3,13 +3,11 @@
 
 #include <QAbstractButton>
 #include <QByteArrayView>
-#include <QCheckBox>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1448,35 +1446,4 @@ void UpdateController::showReadyDialog()
     QMessageBox::warning(nullptr, QStringLiteral("更新"),
                          QStringLiteral("无法开始更新：%1")
                              .arg(error.isEmpty() ? QStringLiteral("未知错误") : error));
-}
-
-void UpdateController::showSettingsDialog()
-{
-    QDialog dialog;
-    dialog.setWindowTitle(QStringLiteral("更新设置"));
-    dialog.setMinimumWidth(420);
-    dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *autoCheck = new QCheckBox(
-        QStringLiteral("自动检查更新（每 24 小时检查一次 GitHub Release）"), &dialog);
-    autoCheck->setChecked(UpdateConfig::autoCheckEnabled());
-    layout->addWidget(autoCheck);
-
-    const qint64 last = UpdateConfig::lastCheckUtc();
-    const QString lastText = last > 0
-        ? QStringLiteral("上次检查时间：%1")
-              .arg(QDateTime::fromSecsSinceEpoch(last).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))
-        : QStringLiteral("上次检查时间：尚未检查");
-    auto *lastLabel = new QLabel(lastText, &dialog);
-    lastLabel->setEnabled(false);
-    layout->addWidget(lastLabel);
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-
-    if (dialog.exec() == QDialog::Accepted)
-        UpdateConfig::setAutoCheckEnabled(autoCheck->isChecked());
 }

@@ -166,10 +166,6 @@ int main(int argc, char *argv[])
                                      .arg(AppVersion::current()));
     });
 
-    QAction *updateSettingsAction = new QAction("更新设置", &trayMenu);
-    QObject::connect(updateSettingsAction, &QAction::triggered,
-                     &updateController, &UpdateController::showSettingsDialog);
-
     // 「系统」子菜单：系统级工具都收在这里
     QMenu *systemMenu = new QMenu("系统", &trayMenu);
 
@@ -237,7 +233,6 @@ int main(int argc, char *argv[])
     trayMenu.addAction(showConfigAction);
     trayMenu.addAction(checkUpdateAction);
     trayMenu.addAction(showVersionAction);
-    trayMenu.addAction(updateSettingsAction);
     trayMenu.addSeparator();
     trayMenu.addMenu(systemMenu);
     trayMenu.addMenu(sandboxMenu);

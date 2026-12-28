@@ -3,12 +3,14 @@
 
 #include <QSettings>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QIcon>
 #include <QSignalBlocker>
 #include <QMessageBox>
 
 #include "lockscreen.h"  // lockScreenKeepScreenOn / setLockScreenKeepScreenOn / 密码读写（ini 配置）
+#include "updatecore.h"  // 自动更新配置与当前版本号
 
 #ifdef Q_OS_WIN
 namespace {
@@ -78,6 +80,8 @@ ConfigForm::ConfigForm(QWidget *parent)
             this, &ConfigForm::applyAutoStart);
     connect(ui->keepScreenOnCheckBox, &QCheckBox::toggled,
             this, &ConfigForm::applyKeepScreenOn);
+    connect(ui->autoCheckUpdateCheckBox, &QCheckBox::toggled,
+            this, &ConfigForm::applyAutoCheckUpdate);
     connect(ui->savePasswordButton, &QPushButton::clicked,
             this, &ConfigForm::applyPassword);
 }
@@ -102,6 +106,20 @@ void ConfigForm::loadSettings()
     const QSignalBlocker blocker2(ui->keepScreenOnCheckBox);
     ui->keepScreenOnCheckBox->setChecked(lockScreenKeepScreenOn());
 
+    // 更新设置页：当前版本、自动检查开关、上次检查时间
+    ui->currentVersionLabel->setText(QStringLiteral("当前版本：%1").arg(AppVersion::current()));
+    const qint64 lastCheck = UpdateConfig::lastCheckUtc();
+    if (lastCheck > 0) {
+        ui->lastCheckLabel->setText(
+            QStringLiteral("上次检查时间：%1")
+                .arg(QDateTime::fromSecsSinceEpoch(lastCheck)
+                         .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
+    } else {
+        ui->lastCheckLabel->setText(QStringLiteral("上次检查时间：尚未检查"));
+    }
+    const QSignalBlocker blocker3(ui->autoCheckUpdateCheckBox);
+    ui->autoCheckUpdateCheckBox->setChecked(UpdateConfig::autoCheckEnabled());
+
     updatePasswordVisibility();
 }
 
@@ -125,6 +143,11 @@ void ConfigForm::applyAutoStart(bool enabled)
 void ConfigForm::applyKeepScreenOn(bool enabled)
 {
     setLockScreenKeepScreenOn(enabled);
+}
+
+void ConfigForm::applyAutoCheckUpdate(bool enabled)
+{
+    UpdateConfig::setAutoCheckEnabled(enabled);
 }
 
 void ConfigForm::applyPassword()

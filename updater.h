@@ -143,7 +143,6 @@ public:
 
     void startAutoCheckIfDue();
     void checkManually();
-    void showSettingsDialog();
     void showReadyDialog();
 
 private:

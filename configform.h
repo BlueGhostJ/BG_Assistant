@@ -18,6 +18,7 @@ public:
 private slots:
     void applyAutoStart(bool enabled);
     void applyKeepScreenOn(bool enabled);
+    void applyAutoCheckUpdate(bool enabled);
     void applyPassword();
 
 private:
