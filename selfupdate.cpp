@@ -147,55 +147,105 @@ bool launchProcess(const QString &exePath, const QStringList &arguments, bool de
     STARTUPINFOW startup = {};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION processInfo = {};
-    BOOL created = FALSE;
-    DWORD error = 0;
 
     if (deElevate) {
-        // 当前更新器已提权时，通过 shell 令牌以普通用户权限启动新版，避免新版默认以管理员身份常驻。
+        // 当前更新器已提权：UAC 只用于文件替换，新版必须通过 Shell 进程令牌以普通用户权限启动。
+        // 任何一步失败都直接按启动失败处理，禁止退回 CreateProcessW 让新版继承管理员权限。
         HWND shellWindow = GetShellWindow();
-        if (shellWindow) {
-            DWORD shellPid = 0;
-            GetWindowThreadProcessId(shellWindow, &shellPid);
-            HANDLE shellProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
-            HANDLE shellToken = nullptr;
-            if (shellProcess
-                && OpenProcessToken(shellProcess, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY,
-                                    &shellToken)) {
-                HANDLE primaryToken = nullptr;
-                if (DuplicateTokenEx(shellToken, TOKEN_ALL_ACCESS, nullptr, SecurityImpersonation,
-                                     TokenPrimary, &primaryToken)) {
-                    created = CreateProcessWithTokenW(primaryToken, 0, exeWide.c_str(), cmdBuffer.data(),
-                                                      0, nullptr, workDirWide.c_str(),
-                                                      &startup, &processInfo);
-                    if (!created)
-                        error = GetLastError();
-                    CloseHandle(primaryToken);
-                } else {
-                    error = GetLastError();
-                }
-            } else {
-                error = GetLastError();
-            }
-            if (shellToken)
-                CloseHandle(shellToken);
-            if (shellProcess)
-                CloseHandle(shellProcess);
-        } else {
-            error = ERROR_INVALID_WINDOW_HANDLE;
+        if (!shellWindow) {
+            if (errorOut)
+                *errorOut = QStringLiteral("无法获取普通用户权限：找不到 Windows Shell 窗口，不能以普通用户身份启动新版本。");
+            return false;
         }
+
+        DWORD shellPid = 0;
+        GetWindowThreadProcessId(shellWindow, &shellPid);
+        if (shellPid == 0) {
+            if (errorOut)
+                *errorOut = QStringLiteral("无法获取普通用户权限：无法确定 Windows Shell 进程。");
+            return false;
+        }
+
+        HANDLE shellProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
+        if (!shellProcess) {
+            const DWORD error = GetLastError();
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：打开 Windows Shell 进程失败（%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+
+        HANDLE shellToken = nullptr;
+        if (!OpenProcessToken(shellProcess, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY,
+                              &shellToken)) {
+            const DWORD error = GetLastError();
+            CloseHandle(shellProcess);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：读取 Windows Shell 进程令牌失败（%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+        CloseHandle(shellProcess);
+
+        // Shell 进程本身若也处于提权状态，不能把管理员令牌当普通用户令牌使用。
+        TOKEN_ELEVATION elevation = {};
+        DWORD elevationSize = 0;
+        if (!GetTokenInformation(shellToken, TokenElevation, &elevation, sizeof(elevation),
+                                 &elevationSize)
+            || elevation.TokenIsElevated != 0) {
+            const DWORD error = GetLastError();
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = elevation.TokenIsElevated != 0
+                    ? QStringLiteral("无法获取普通用户权限：Windows Shell 进程当前以管理员权限运行。")
+                    : QStringLiteral("无法获取普通用户权限：无法确认 Shell 进程令牌的权限级别（%1）。")
+                          .arg(lastErrorText(error));
+            }
+            return false;
+        }
+
+        HANDLE primaryToken = nullptr;
+        if (!DuplicateTokenEx(shellToken, TOKEN_ALL_ACCESS, nullptr, SecurityImpersonation,
+                              TokenPrimary, &primaryToken)) {
+            const DWORD error = GetLastError();
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：复制普通用户令牌失败（%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+        CloseHandle(shellToken);
+
+        // 原 EXE 路径、参数与目标所在工作目录都由调用方传入，降权只改变令牌权限。
+        const BOOL created = CreateProcessWithTokenW(primaryToken, 0, exeWide.c_str(),
+                                                     cmdBuffer.data(), 0, nullptr,
+                                                     workDirWide.c_str(), &startup, &processInfo);
+        const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(primaryToken);
+        if (!created) {
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法以普通用户权限启动新版本（用户令牌创建进程失败：%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+
+        CloseHandle(processInfo.hThread);
+        if (processOut)
+            *processOut = processInfo.hProcess;
+        else
+            CloseHandle(processInfo.hProcess);
+        return true;
     }
 
+    // 原有普通权限目录下的正常启动流程保持不变。
+    const BOOL created = CreateProcessW(exeWide.c_str(), cmdBuffer.data(), nullptr, nullptr, FALSE,
+                                        0, nullptr, workDirWide.c_str(), &startup, &processInfo);
     if (!created) {
-        startup = {};
-        startup.cb = sizeof(startup);
-        processInfo = {};
-        created = CreateProcessW(exeWide.c_str(), cmdBuffer.data(), nullptr, nullptr, FALSE, 0,
-                                 nullptr, workDirWide.c_str(), &startup, &processInfo);
-        if (!created)
-            error = GetLastError();
-    }
-
-    if (!created) {
+        const DWORD error = GetLastError();
         if (errorOut)
             *errorOut = QStringLiteral("启动进程失败：%1").arg(lastErrorText(error));
         return false;
@@ -236,11 +286,12 @@ bool collectBlockingProcesses(const QString &targetPath, QList<ProcessEntry> *en
     if (!ok) {
         const DWORD err = GetLastError();
         CloseHandle(snapshot);
-        if (err != ERROR_NO_MORE_FILES) {
-            *errorOut = QStringLiteral("枚举进程失败：%1").arg(lastErrorText(err));
-            return false;
-        }
-        return true;
+        entries->clear();
+        if (err == ERROR_NO_MORE_FILES)
+            *errorOut = QStringLiteral("进程快照为空，无法确认完整进程列表。");
+        else
+            *errorOut = QStringLiteral("枚举进程失败（Process32FirstW）：%1").arg(lastErrorText(err));
+        return false;
     }
 
     const DWORD selfPid = GetCurrentProcessId();
@@ -288,6 +339,17 @@ bool collectBlockingProcesses(const QString &targetPath, QList<ProcessEntry> *en
 
         entry.dwSize = sizeof(entry);
         ok = Process32NextW(snapshot, &entry);
+    }
+
+    if (!ok) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_NO_MORE_FILES) {
+            CloseHandle(snapshot);
+            // 枚举中途失败时丢弃已扫描到的部分结果，不能当作完整进程列表继续替换。
+            entries->clear();
+            *errorOut = QStringLiteral("枚举进程未完成（Process32NextW）：%1").arg(lastErrorText(err));
+            return false;
+        }
     }
     CloseHandle(snapshot);
 

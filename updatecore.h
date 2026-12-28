@@ -48,7 +48,7 @@ namespace UpdateConfig {
 bool autoCheckEnabled();
 void setAutoCheckEnabled(bool enabled);
 
-// 上次检查更新时间（UTC Unix 秒），0 表示从未检查。
+// 上次成功检查更新时间（UTC Unix 秒），0 表示从未成功检查。
 qint64 lastCheckUtc();
 void setLastCheckUtc(qint64 seconds);
 

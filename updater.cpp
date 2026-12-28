@@ -1199,7 +1199,6 @@ void UpdateController::beginCheck(bool manual)
     m_state = State::Checking;
     m_manual = manual;
     m_info = UpdateInfo();
-    UpdateConfig::setLastCheckUtc(QDateTime::currentSecsSinceEpoch());
 
     if (manual) {
         showProgressDialog(QStringLiteral("检查更新"),
@@ -1285,6 +1284,12 @@ void UpdateController::onCheckFinished(bool ok, bool canceled, const UpdateInfo 
         }
         return;
     }
+
+    // 只有 HTTP 成功且解析出有效 Release 信息后才记录成功检查时间；
+    // 失败/超时/限流/JSON 损坏不占用 24 小时自动检查间隔。
+    if (info.valid)
+        UpdateConfig::setLastCheckUtc(QDateTime::currentSecsSinceEpoch());
+
     if (!info.newer) {
         m_state = State::Idle;
         if (wasManual) {

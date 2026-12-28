@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QMessageBox>
 #include <QNetworkProxyFactory>
+#include <QDebug>
 #include "updatecore.h"
 #include "chromemenu.h"
 #include "chromemultiopenform.h"
@@ -276,8 +277,23 @@ int main(int argc, char *argv[])
     QTimer::singleShot(2000, &updateController, &UpdateController::startAutoCheckIfDue);
 
     MainWindow mainWindow;
-    // 更新器启动新版时会传入 --startup-event：托盘与核心对象初始化完成后通知更新器启动成功。
-    if (!startupEventName.isEmpty())
-        UpdateGate::signalEventByName(startupEventName);
+
+    // 更新器启动新版时会传入 --startup-event：必须等 Qt 事件循环真正开始调度事件后，
+    // 且托盘等核心组件可用时才发送一次启动成功确认；在此之前不得删除旧版本备份。
+    if (!startupEventName.isEmpty()) {
+        bool startupSignalSent = false;
+        QTimer::singleShot(0, &app,
+                           [&trayIcon, &startupSignalSent, startupEventName]() {
+            if (startupSignalSent)
+                return;
+            if (!QSystemTrayIcon::isSystemTrayAvailable() || !trayIcon.isVisible()) {
+                qWarning() << "BG Assistant 启动确认未发送：系统托盘不可用";
+                return;
+            }
+            startupSignalSent = true;
+            if (!UpdateGate::signalEventByName(startupEventName))
+                qWarning() << "BG Assistant 启动确认事件发送失败:" << startupEventName;
+        });
+    }
     return app.exec();
 }
