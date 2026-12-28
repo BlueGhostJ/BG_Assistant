@@ -1,10 +1,10 @@
 #include "chromemenu.h"
 
 #include <QAction>
-#include <QCoreApplication>
 #include <QMessageBox>
-#include <QProcess>
 #include <QStringList>
+
+#include "updategate.h"
 
 ChromeMenu::ChromeMenu(QWidget *parent)
     : QMenu(QStringLiteral("Chrome多开"), parent)
@@ -52,9 +52,10 @@ void ChromeMenu::openManager()
 {
     // 新进程 + 参数：main.cpp 里 ChromeMultiOpen 分支只显示管理窗口，不建托盘。
     // 这里不需要管理员权限，所以不像路由/端口转发那样走 runas。
-    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                 QStringList() << QStringLiteral("ChromeMultiOpen"))) {
+    QString error;
+    if (!UpdateGate::launchSelfFeature(QStringList() << QStringLiteral("ChromeMultiOpen"),
+                                       false, &error)) {
         QMessageBox::warning(nullptr, QStringLiteral("Chrome多开"),
-                             QStringLiteral("无法启动多开管理窗口。"));
+                             error.isEmpty() ? QStringLiteral("无法启动多开管理窗口。") : error);
     }
 }

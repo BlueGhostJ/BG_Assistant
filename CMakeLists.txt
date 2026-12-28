@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(BGAssistant VERSION 0.1 LANGUAGES CXX)
+project(BGAssistant VERSION 1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 set(PROJECT_SOURCES
         main.cpp
@@ -53,6 +53,18 @@ set(PROJECT_SOURCES
         appconfig.h
         aes.cpp
         aes.h
+        appversion.cpp
+        appversion.h
+        updateconfig.cpp
+        updateconfig.h
+        updategate.cpp
+        updategate.h
+        updatechecker.cpp
+        updatechecker.h
+        updatecontroller.cpp
+        updatecontroller.h
+        selfupdate.cpp
+        selfupdate.h
         resources.qrc
 )
 
@@ -75,7 +87,10 @@ qt_add_executable(BGAssistant
     ${PROJECT_SOURCES}
 )
 
-target_link_libraries(BGAssistant PRIVATE Qt6::Widgets)
+target_link_libraries(BGAssistant PRIVATE Qt6::Widgets Qt6::Network)
+
+# 版本号统一从 CMake project(VERSION 1.1) 注入，避免源码里多处手写版本号。
+target_compile_definitions(BGAssistant PRIVATE BGASSISTANT_VERSION="${PROJECT_VERSION}")
 
 # 静态构建（见 README「编译静态 Qt」+ 构建static.bat）要额外处理两件事，
 # 动态构建走不到这里，可忽略：
@@ -84,7 +99,15 @@ target_link_libraries(BGAssistant PRIVATE Qt6::Widgets)
 #   2) MinGW 下必须整体静态链接，否则仍会带出 libstdc++ / libgcc / libwinpthread 三个 DLL。
 get_target_property(_qt_core_lib_type Qt6::Core TYPE)
 if(_qt_core_lib_type STREQUAL "STATIC_LIBRARY")
-    qt_import_plugins(BGAssistant INCLUDE Qt6::QWindowsIntegrationPlugin)
+    # 自动更新使用 Qt Network 访问 HTTPS：静态构建时把 TLS 后端插件也链进 exe，
+    # 否则启动 HTTPS 请求会报 "TLS initialization failed"。
+    set(_bg_static_plugins Qt6::QWindowsIntegrationPlugin)
+    if(TARGET Qt6::QSchannelBackendPlugin)
+        list(APPEND _bg_static_plugins Qt6::QSchannelBackendPlugin)
+    elseif(TARGET Qt6::QOpenSSLBackendPlugin)
+        list(APPEND _bg_static_plugins Qt6::QOpenSSLBackendPlugin)
+    endif()
+    qt_import_plugins(BGAssistant INCLUDE ${_bg_static_plugins})
     if(MINGW)
         target_link_options(BGAssistant PRIVATE -static)
     endif()

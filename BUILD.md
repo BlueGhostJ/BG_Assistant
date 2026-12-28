@@ -296,6 +296,12 @@ dir D:\Programs\Qt\6.12.0-static\lib\cmake\Qt6\Qt6Config.cmake
 ├── mainwindow.*        主窗口（预留，当前未显示）
 ├── configform.*        设置窗口（开机自启、锁屏常亮、锁屏密码）
 ├── appconfig.*         配置文件位置（exe 同目录优先，否则 %LOCALAPPDATA%\Programs\BGAssistant）
+├── appversion.*        版本号解析与数字比较（版本号由 CMake 注入）
+├── updateconfig.*      自动更新配置、临时目录与更新状态记录
+├── updategate.*        更新互斥事件/启动锁与功能子进程启动保护
+├── updatechecker.*     GitHub Release 检查、EXE 下载与 SHA-256/PE 校验
+├── updatecontroller.*  托盘自动更新流程与更新界面
+├── selfupdate.*        单 EXE 更新模式（进程等待、文件替换、UAC、回滚）
 ├── lockscreen.*        神隐锁屏（全屏遮屏、盲打密码解锁）
 ├── routemanager.*      系统路由管理窗口（添加/删除路由 + 系统路由表弹窗）
 ├── routequery.*        读取 IPv4 路由表（IP Helper API + 长效路由注册表）
@@ -317,6 +323,20 @@ dir D:\Programs\Qt\6.12.0-static\lib\cmake\Qt6\Qt6Config.cmake
 ---
 
 ## 实现说明
+
+### 自动更新（单 EXE 双模式）
+
+- 版本号唯一来源是 `CMakeLists.txt` 的 `project(BGAssistant VERSION 1.1 ...)`，通过
+  `target_compile_definitions(... BGASSISTANT_VERSION="${PROJECT_VERSION}")` 注入。
+- 普通模式入口识别到 `--self-update` 时，在所有功能分支之前交给 `SelfUpdate::run()`，
+  不创建托盘、不进入 superLock / RouteManager / PortProxyManager / ChromeMultiOpen 分支。
+- 更新流程：GitHub API → 选择 Release EXE → 下载到 `%LOCALAPPDATA%\BGAssistant\Update\`
+  → 大小 / SHA-256 / PE 架构校验 → 主进程确认退出 → 临时目录里的 `updater.exe --self-update`
+  等待同映像路径进程自然退出 → `ReplaceFileW` 替换（保留唯一 `.bak-` 备份，权限不足走 UAC）
+  → 从原路径启动新版 → 新版 `--startup-event` 握手确认 → 删除备份和临时文件；失败则回滚。
+- 更新互斥使用基于当前 EXE 完整路径哈希命名的本地事件/互斥体（`Local\BGAssistant_UpdateGate_*`、
+  `Local\BGAssistant_LaunchLock_*`），功能子进程启动前必须在启动锁内检查更新门事件。
+- 静态构建时 `CMakeLists.txt` 会尽量把 Qt Network 的 TLS 后端插件（Schannel/OpenSSL）链入 exe。
 
 ### 配置文件与默认数据目录
 

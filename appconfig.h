@@ -10,6 +10,7 @@
 namespace AppConfig {
 
 QString installDataDir();   // %LOCALAPPDATA%\Programs\BGAssistant（LOCALAPPDATA 缺失时按用户目录兜底）
+QString updateDir();        // %LOCALAPPDATA%\BGAssistant\Update（自动更新下载/暂存目录）
 QString exeDirIniPath();    // exe 同目录的 ini 路径（不一定存在）
 QString iniPath();          // 实际使用的 ini 路径（按上面的规则判断）
 

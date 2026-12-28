@@ -55,6 +55,45 @@ QString joinNative(const QString &directory, const QString &fileName)
     return QDir::toNativeSeparators(path);
 }
 
+// 按 Windows 命令行转义规则给单个参数加引号。
+QString quoteArgument(const QString &arg)
+{
+    if (arg.isEmpty())
+        return QStringLiteral("\"\"");
+
+    bool needQuotes = false;
+    for (const QChar ch : arg) {
+        if (ch.isSpace() || ch == QLatin1Char('"')) {
+            needQuotes = true;
+            break;
+        }
+    }
+    if (!needQuotes)
+        return arg;
+
+    QString out;
+    out += QLatin1Char('"');
+    int backslashes = 0;
+    for (const QChar ch : arg) {
+        if (ch == QLatin1Char('\\')) {
+            ++backslashes;
+        } else if (ch == QLatin1Char('"')) {
+            out += QString(backslashes * 2 + 1, QLatin1Char('\\'));
+            out += QLatin1Char('"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out += QString(backslashes, QLatin1Char('\\'));
+                backslashes = 0;
+            }
+            out += ch;
+        }
+    }
+    out += QString(backslashes * 2, QLatin1Char('\\'));
+    out += QLatin1Char('"');
+    return out;
+}
+
 } // namespace
 #endif // _WIN32
 
@@ -111,6 +150,15 @@ bool runAsAdmin(const QString &arguments, QString *errorOut)
         *errorOut = QStringLiteral("仅支持 Windows。");
     return false;
 #endif
+}
+
+bool runAsAdminArgs(const QStringList &arguments, QString *errorOut)
+{
+    QStringList quoted;
+    quoted.reserve(arguments.size());
+    for (const QString &arg : arguments)
+        quoted.append(quoteArgument(arg));
+    return runAsAdmin(quoted.join(QLatin1Char(' ')), errorOut);
 }
 
 QString system32Path(const QString &fileName)

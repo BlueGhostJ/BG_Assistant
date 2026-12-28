@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QMessageBox>
+#include "appversion.h"
 #include "chromemenu.h"
 #include "chromemultiopenform.h"
 #include "configform.h"
@@ -16,6 +17,9 @@
 #include "portproxyform.h"
 #include "routemanager.h"
 #include "sandboxmenu.h"
+#include "selfupdate.h"
+#include "updatecontroller.h"
+#include "updategate.h"
 
 // 打开「系统路由管理」：当前进程已是管理员就直接开窗；否则用 runas 拉起一个新进程，
 // 由新进程的 RouteManager 分支显示窗口（对齐原版「管理员运行」+「参数处理」的做法）。
@@ -28,7 +32,9 @@ static void openRouteManager()
     }
 
     QString error;
-    if (!runAsAdmin(QStringLiteral("RouteManager"), &error) && !error.isEmpty()) {
+    if (!UpdateGate::launchSelfFeature(QStringList() << QStringLiteral("RouteManager"),
+                                       true, &error)
+        && !error.isEmpty()) {
         QMessageBox::warning(nullptr, QStringLiteral("系统路由管理"),
                              QStringLiteral("以管理员身份启动失败：%1").arg(error));
     }
@@ -44,7 +50,9 @@ static void openPortProxyManager()
     }
 
     QString error;
-    if (!runAsAdmin(QStringLiteral("PortProxyManager"), &error) && !error.isEmpty()) {
+    if (!UpdateGate::launchSelfFeature(QStringList() << QStringLiteral("PortProxyManager"),
+                                       true, &error)
+        && !error.isEmpty()) {
         QMessageBox::warning(nullptr, QStringLiteral("端口转发"),
                              QStringLiteral("以管理员身份启动失败：%1").arg(error));
     }
@@ -53,6 +61,14 @@ static void openPortProxyManager()
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    const QStringList appArguments = app.arguments();
+
+    // 单 EXE 双模式：更新模式必须在所有普通功能分支之前识别，
+    // 不初始化托盘、不进入 superLock/RouteManager/PortProxyManager/ChromeMultiOpen 分支。
+    if (appArguments.contains(QStringLiteral("--self-update")))
+        return SelfUpdate::run(appArguments);
+
+    const QString startupEventName = SelfUpdate::startupEventNameFromArgs(appArguments);
 
     // 神隐锁屏子进程：以命令行参数 superLock 独立启动，解锁后退出进程。
     // 锁屏相关的键盘钩子/焦点/鼠标锁定等状态随进程退出自动清理，避免常驻对象残留问题。
@@ -126,16 +142,34 @@ int main(int argc, char *argv[])
     }
 
     QApplication::setQuitOnLastWindowClosed(false);
+    SelfUpdate::recoverStaleUpdate(QCoreApplication::applicationFilePath());
     ensureLockScreenConfig();   // 首次启动时创建「无密码」的 ini 文件
 
     // 栈对象：生命周期覆盖整个 exec()，退出时自动释放，不会泄漏
     QMenu trayMenu;
+
+    UpdateController updateController;
 
     QAction *showConfigAction = new QAction("设置", &trayMenu);
     QObject::connect(showConfigAction, &QAction::triggered, []() {
         ConfigForm configForm;
         configForm.exec();
     });
+
+    QAction *checkUpdateAction = new QAction("检查更新", &trayMenu);
+    QObject::connect(checkUpdateAction, &QAction::triggered,
+                     &updateController, &UpdateController::checkManually);
+
+    QAction *showVersionAction = new QAction("显示当前版本", &trayMenu);
+    QObject::connect(showVersionAction, &QAction::triggered, []() {
+        QMessageBox::information(nullptr, QStringLiteral("BG Assistant"),
+                                 QStringLiteral("BG Assistant 当前版本：%1")
+                                     .arg(AppVersion::current()));
+    });
+
+    QAction *updateSettingsAction = new QAction("更新设置", &trayMenu);
+    QObject::connect(updateSettingsAction, &QAction::triggered,
+                     &updateController, &UpdateController::showSettingsDialog);
 
     // 「系统」子菜单：系统级工具都收在这里
     QMenu *systemMenu = new QMenu("系统", &trayMenu);
@@ -190,14 +224,21 @@ int main(int argc, char *argv[])
             return;
         }
         // 启动锁屏子进程：父进程太极图标不变，锁屏子进程自带锁图标托盘。
-        QProcess::startDetached(QApplication::applicationFilePath(),
-                                QStringList() << QStringLiteral("superLock"));
+        QString error;
+        if (!UpdateGate::launchSelfFeature(QStringList() << QStringLiteral("superLock"),
+                                           false, &error)
+            && !error.isEmpty()) {
+            QMessageBox::warning(nullptr, QStringLiteral("遮屏"), error);
+        }
     });
 
     QAction *quitAction = new QAction("退出", &trayMenu);
     QObject::connect(quitAction, &QAction::triggered, &app, &QApplication::quit);
 
     trayMenu.addAction(showConfigAction);
+    trayMenu.addAction(checkUpdateAction);
+    trayMenu.addAction(showVersionAction);
+    trayMenu.addAction(updateSettingsAction);
     trayMenu.addSeparator();
     trayMenu.addMenu(systemMenu);
     trayMenu.addMenu(sandboxMenu);
@@ -233,6 +274,23 @@ int main(int argc, char *argv[])
 
     trayIcon.show();
 
+    updateController.setTrayIcon(&trayIcon);
+    QObject::connect(&trayIcon, &QSystemTrayIcon::messageClicked,
+                     &updateController, &UpdateController::showReadyDialog);
+    updateController.setInstallHandler(
+        [&app](const QString &payloadPath, const QString &sha256, QString *errorOut) -> bool {
+            if (!SelfUpdate::launchInstaller(payloadPath, sha256, errorOut))
+                return false;
+            // 更新器已接管更新门，当前主进程正常退出，由更新器等待其余功能进程自然退出。
+            QTimer::singleShot(0, &app, &QCoreApplication::quit);
+            return true;
+        });
+    // 启动后在后台延迟检查，避免阻塞托盘初始化；默认最多每 24 小时检查一次。
+    QTimer::singleShot(2000, &updateController, &UpdateController::startAutoCheckIfDue);
+
     MainWindow mainWindow;
+    // 更新器启动新版时会传入 --startup-event：托盘与核心对象初始化完成后通知更新器启动成功。
+    if (!startupEventName.isEmpty())
+        UpdateGate::signalEventByName(startupEventName);
     return app.exec();
 }

@@ -2,6 +2,7 @@
 #define ELEVATION_H
 
 #include <QString>
+#include <QStringList>
 
 // Windows 平台相关的少量封装：管理员提权（UAC）与系统程序路径。
 //
@@ -14,6 +15,9 @@ bool isProcessElevated();
 // 以管理员身份重新启动本程序，arguments 为传给新进程的命令行参数。
 // 成功返回 true；失败返回 false，errorOut 非空时回填原因（用户取消 UAC 时为空串）。
 bool runAsAdmin(const QString &arguments, QString *errorOut = nullptr);
+
+// 参数列表版本：内部按 Windows 命令行规则转义每个参数后用空格拼接。
+bool runAsAdminArgs(const QStringList &arguments, QString *errorOut = nullptr);
 
 // 取 System32 目录下系统程序的绝对路径（GetSystemDirectoryW 解析，不硬编码盘符）。
 //

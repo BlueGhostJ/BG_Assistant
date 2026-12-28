@@ -27,6 +27,15 @@ QString AppConfig::installDataDir()
     return normalized(QDir(localAppData).filePath(QStringLiteral("Programs/BGAssistant")));
 }
 
+QString AppConfig::updateDir()
+{
+    QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (localAppData.isEmpty())
+        localAppData = QDir::homePath() + QStringLiteral("/AppData/Local");
+
+    return normalized(QDir(localAppData).filePath(QStringLiteral("BGAssistant/Update")));
+}
+
 QString AppConfig::exeDirIniPath()
 {
     return normalized(QDir(QCoreApplication::applicationDirPath())
