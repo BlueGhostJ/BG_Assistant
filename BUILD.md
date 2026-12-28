@@ -284,7 +284,8 @@ dir D:\Programs\Qt\6.12.0-static\lib\cmake\Qt6\Qt6Config.cmake
 
 ```
 .
-├── CMakeLists.txt      构建配置（含静态 Qt 分支）
+├── AGENTS.md           给智能体 / 开发者的提交与版本号规则（提交前必读）
+├── CMakeLists.txt      构建配置（含静态 Qt 分支与版本号唯一来源）
 ├── app.rc.in           exe 图标资源模板（由 CMake 生成 app.rc）
 ├── 构建release.bat     动态构建（build-dynamic + windeployqt）
 ├── 构建static.bat      静态构建（build + 单文件 exe）

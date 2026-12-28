@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
+# ================= 提交 / 推送前必做 =================
+# 版本号唯一来源是下面这一行；每次 commit / push 前确认是否需要递增版本号。
+# 完整规则见根目录 AGENTS.md。
 project(BGAssistant VERSION 1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)

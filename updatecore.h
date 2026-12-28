@@ -8,7 +8,7 @@
 
 // ===== 版本号 =====
 #ifndef BGASSISTANT_VERSION
-#define BGASSISTANT_VERSION "1.1"
+#error "BGASSISTANT_VERSION 由 CMakeLists.txt 的 project(BGAssistant VERSION ...) 注入，请使用 CMake 构建"
 #endif
 
 namespace AppVersion {
