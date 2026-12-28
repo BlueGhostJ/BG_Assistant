@@ -283,16 +283,20 @@ int main(int argc, char *argv[])
     if (!startupEventName.isEmpty()) {
         bool startupSignalSent = false;
         QTimer::singleShot(0, &app,
-                           [&trayIcon, &startupSignalSent, startupEventName]() {
-            if (startupSignalSent)
-                return;
-            if (!QSystemTrayIcon::isSystemTrayAvailable() || !trayIcon.isVisible()) {
-                qWarning() << "BG Assistant 启动确认未发送：系统托盘不可用";
-                return;
-            }
-            startupSignalSent = true;
-            if (!UpdateGate::signalEventByName(startupEventName))
-                qWarning() << "BG Assistant 启动确认事件发送失败:" << startupEventName;
+                           [&app, &trayIcon, &startupSignalSent, startupEventName]() {
+            // 第一轮事件循环已开始调度，再排入一次队列调用，确保事件循环正在正常处理事件。
+            QTimer::singleShot(0, &app,
+                               [&trayIcon, &startupSignalSent, startupEventName]() {
+                if (startupSignalSent)
+                    return;
+                if (!QSystemTrayIcon::isSystemTrayAvailable() || !trayIcon.isVisible()) {
+                    qWarning() << "BG Assistant 启动确认未发送：系统托盘不可用";
+                    return;
+                }
+                startupSignalSent = true;
+                if (!UpdateGate::signalEventByName(startupEventName))
+                    qWarning() << "BG Assistant 启动确认事件发送失败:" << startupEventName;
+            });
         });
     }
     return app.exec();

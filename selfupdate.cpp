@@ -10,7 +10,9 @@
 #  endif
 #  include <windows.h>
 #  include <shellapi.h>
+#  include <sddl.h>
 #  include <tlhelp32.h>
+#  include <userenv.h>
 #endif
 
 #include "selfupdate.h"
@@ -73,6 +75,64 @@ bool isAccessDeniedError(DWORD error)
            || error == ERROR_WRITE_PROTECT;
 }
 
+QString sidToString(PSID sid)
+{
+    if (!sid)
+        return QString();
+    LPWSTR text = nullptr;
+    if (!ConvertSidToStringSidW(sid, &text) || !text)
+        return QString();
+    const QString result = QString::fromWCharArray(text);
+    LocalFree(text);
+    return result;
+}
+
+QString tokenUserSidString(HANDLE token)
+{
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return QString();
+    std::vector<BYTE> buffer(needed);
+    if (!GetTokenInformation(token, TokenUser, buffer.data(), needed, &needed))
+        return QString();
+    const TOKEN_USER *user = reinterpret_cast<const TOKEN_USER *>(buffer.data());
+    return sidToString(user->User.Sid);
+}
+
+bool tokenSessionId(HANDLE token, DWORD *sessionIdOut)
+{
+    if (!sessionIdOut)
+        return false;
+    DWORD sessionId = 0;
+    DWORD returned = 0;
+    if (!GetTokenInformation(token, TokenSessionId, &sessionId, sizeof(sessionId), &returned))
+        return false;
+    *sessionIdOut = sessionId;
+    return true;
+}
+
+QString currentProcessUserSidString()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return QString();
+    const QString result = tokenUserSidString(token);
+    CloseHandle(token);
+    return result;
+}
+
+DWORD currentProcessSessionId()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return 0;
+    DWORD sessionId = 0;
+    tokenSessionId(token, &sessionId);
+    CloseHandle(token);
+    return sessionId;
+}
+
 QString quoteWindowsArgument(const QString &arg)
 {
     if (arg.isEmpty())
@@ -128,6 +188,7 @@ QString buildCommandLine(const QString &program, const QStringList &arguments)
 }
 
 bool launchProcess(const QString &exePath, const QStringList &arguments, bool deElevate,
+                   const QString &expectedUserSid, quint32 expectedSessionId,
                    HANDLE *processOut, QString *errorOut)
 {
     if (processOut)
@@ -206,6 +267,50 @@ bool launchProcess(const QString &exePath, const QStringList &arguments, bool de
             return false;
         }
 
+        // 校验 Shell 令牌确实属于预期的交互式用户和交互式会话，防止误用其它会话中的进程。
+        const QString shellUserSid = tokenUserSidString(shellToken);
+        DWORD shellSessionId = 0;
+        if (shellUserSid.isEmpty() || !tokenSessionId(shellToken, &shellSessionId)) {
+            const DWORD error = GetLastError();
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：读取 Windows Shell 令牌的用户或会话信息失败（%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+
+        QString expectedSid = expectedUserSid.trimmed();
+        if (expectedSid.isEmpty())
+            expectedSid = currentProcessUserSidString();
+        const DWORD expectedSession = expectedSessionId != 0
+                                          ? static_cast<DWORD>(expectedSessionId)
+                                          : currentProcessSessionId();
+        if (expectedSid.isEmpty() || expectedSession == 0) {
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：无法确定预期交互式用户或会话信息。");
+            }
+            return false;
+        }
+        if (QString::compare(shellUserSid, expectedSid, Qt::CaseInsensitive) != 0) {
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：Windows Shell 进程令牌用户（%1）与预期交互式用户（%2）不一致。")
+                                .arg(shellUserSid, expectedSid);
+            }
+            return false;
+        }
+        if (shellSessionId != expectedSession) {
+            CloseHandle(shellToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：Windows Shell 进程会话（%1）与预期交互式会话（%2）不一致。")
+                                .arg(shellSessionId)
+                                .arg(expectedSession);
+            }
+            return false;
+        }
+
         HANDLE primaryToken = nullptr;
         if (!DuplicateTokenEx(shellToken, TOKEN_ALL_ACCESS, nullptr, SecurityImpersonation,
                               TokenPrimary, &primaryToken)) {
@@ -219,11 +324,26 @@ bool launchProcess(const QString &exePath, const QStringList &arguments, bool de
         }
         CloseHandle(shellToken);
 
-        // 原 EXE 路径、参数与目标所在工作目录都由调用方传入，降权只改变令牌权限。
+        // 使用该普通用户令牌构建环境块，避免继承提权更新器的管理员环境。
+        LPVOID environmentBlock = nullptr;
+        if (!CreateEnvironmentBlock(&environmentBlock, primaryToken, FALSE)) {
+            const DWORD error = GetLastError();
+            CloseHandle(primaryToken);
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法获取普通用户权限：创建普通用户环境块失败（%1）。")
+                                .arg(lastErrorText(error));
+            }
+            return false;
+        }
+
+        // 原 EXE 路径、参数与目标所在工作目录都由调用方传入，降权只改变令牌权限和环境。
         const BOOL created = CreateProcessWithTokenW(primaryToken, 0, exeWide.c_str(),
-                                                     cmdBuffer.data(), 0, nullptr,
-                                                     workDirWide.c_str(), &startup, &processInfo);
+                                                     cmdBuffer.data(),
+                                                     CREATE_UNICODE_ENVIRONMENT,
+                                                     environmentBlock, workDirWide.c_str(),
+                                                     &startup, &processInfo);
         const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+        DestroyEnvironmentBlock(environmentBlock);
         CloseHandle(primaryToken);
         if (!created) {
             if (errorOut) {
@@ -288,13 +408,13 @@ bool collectBlockingProcesses(const QString &targetPath, QList<ProcessEntry> *en
         CloseHandle(snapshot);
         entries->clear();
         if (err == ERROR_NO_MORE_FILES)
-            *errorOut = QStringLiteral("进程快照为空，无法确认完整进程列表。");
-        else
-            *errorOut = QStringLiteral("枚举进程失败（Process32FirstW）：%1").arg(lastErrorText(err));
+            return true;   // 正常结束：快照中没有进程
+        *errorOut = QStringLiteral("枚举进程失败（Process32FirstW）：%1").arg(lastErrorText(err));
         return false;
     }
 
     const DWORD selfPid = GetCurrentProcessId();
+    DWORD nextError = ERROR_SUCCESS;
     while (ok) {
         const DWORD pid = entry.th32ProcessID;
         if (pid != 0 && pid != 4 && pid != selfPid) {
@@ -339,17 +459,17 @@ bool collectBlockingProcesses(const QString &targetPath, QList<ProcessEntry> *en
 
         entry.dwSize = sizeof(entry);
         ok = Process32NextW(snapshot, &entry);
+        if (!ok)
+            nextError = GetLastError();   // 循环结束立即读取错误码，避免后续 API 覆盖
     }
 
-    if (!ok) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_NO_MORE_FILES) {
-            CloseHandle(snapshot);
-            // 枚举中途失败时丢弃已扫描到的部分结果，不能当作完整进程列表继续替换。
-            entries->clear();
-            *errorOut = QStringLiteral("枚举进程未完成（Process32NextW）：%1").arg(lastErrorText(err));
-            return false;
-        }
+    if (!ok && nextError != ERROR_NO_MORE_FILES) {
+        // 枚举中途失败时丢弃已扫描到的部分结果，不能当作完整进程列表继续替换。
+        CloseHandle(snapshot);
+        entries->clear();
+        *errorOut = QStringLiteral("枚举进程未完成（Process32NextW）：%1")
+                        .arg(lastErrorText(nextError));
+        return false;
     }
     CloseHandle(snapshot);
 
@@ -405,6 +525,8 @@ struct SelfUpdateOptions {
     QString gateName;
     QString startupEventName;
     QString readyEventName;
+    QString expectedUserSid;
+    quint32 expectedSessionId = 0;
     unsigned long parentPid = 0;
     bool elevated = false;
 };
@@ -506,6 +628,22 @@ bool parseSelfUpdateArguments(const QStringList &arguments, SelfUpdateOptions *o
         } else if (key == QStringLiteral("--ready-event")) {
             if (!requireValue(&result.readyEventName))
                 return false;
+        } else if (key == QStringLiteral("--expected-user-sid")) {
+            if (!requireValue(&result.expectedUserSid))
+                return false;
+            result.expectedUserSid = result.expectedUserSid.trimmed();
+        } else if (key == QStringLiteral("--expected-session-id")) {
+            QString value;
+            if (!requireValue(&value))
+                return false;
+            bool ok = false;
+            const qulonglong sessionId = value.toULongLong(&ok);
+            if (!ok) {
+                if (errorOut)
+                    *errorOut = QStringLiteral("参数 --expected-session-id 无效：%1").arg(value);
+                return false;
+            }
+            result.expectedSessionId = static_cast<quint32>(sessionId);
         }
         // 忽略未知参数，保证向后兼容。
     }
@@ -551,6 +689,10 @@ QStringList buildSelfUpdateArguments(const SelfUpdateOptions &options, bool elev
          << QStringLiteral("--startup-event") << options.startupEventName;
     if (!options.sha256.isEmpty())
         args << QStringLiteral("--sha256") << options.sha256;
+    if (!options.expectedUserSid.isEmpty())
+        args << QStringLiteral("--expected-user-sid") << options.expectedUserSid;
+    if (options.expectedSessionId != 0)
+        args << QStringLiteral("--expected-session-id") << QString::number(options.expectedSessionId);
     if (elevated)
         args << QStringLiteral("--elevated");
     return args;
@@ -1102,7 +1244,10 @@ private:
         QString launchError;
         HANDLE process = nullptr;
         const bool deElevate = m_options.elevated || isProcessElevated();
-        if (!launchProcess(m_options.targetPath, args, deElevate, &process, &launchError) || !process) {
+        if (!launchProcess(m_options.targetPath, args, deElevate,
+                           m_options.expectedUserSid, m_options.expectedSessionId,
+                           &process, &launchError)
+            || !process) {
             if (process)
                 CloseHandle(process);
             rollbackAndRestart(QStringLiteral("无法启动新版本：%1").arg(launchError));
@@ -1323,7 +1468,9 @@ private:
         QString error;
         HANDLE process = nullptr;
         const bool deElevate = m_options.elevated || isProcessElevated();
-        const bool ok = launchProcess(m_options.targetPath, QStringList(), deElevate, &process, &error);
+        const bool ok = launchProcess(m_options.targetPath, QStringList(), deElevate,
+                                      m_options.expectedUserSid, m_options.expectedSessionId,
+                                      &process, &error);
         if (process)
             CloseHandle(process);
         if (!ok)
@@ -1487,6 +1634,8 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
 
     const QString startupEventName = UpdateGate::makeUniqueEventName(QStringLiteral("Startup"));
     const QString gateName = UpdateGate::gateEventNameFor(target);
+    const QString expectedUserSid = currentProcessUserSidString();
+    const DWORD expectedSessionId = currentProcessSessionId();
     QStringList args;
     args << QStringLiteral("--self-update")
          << QStringLiteral("--target") << QDir::toNativeSeparators(target)
@@ -1496,6 +1645,10 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
          << QStringLiteral("--startup-event") << startupEventName
          << QStringLiteral("--ready-event") << readyEventName
          << QStringLiteral("--sha256") << expectedSha256.toLower();
+    if (!expectedUserSid.isEmpty())
+        args << QStringLiteral("--expected-user-sid") << expectedUserSid;
+    if (expectedSessionId != 0)
+        args << QStringLiteral("--expected-session-id") << QString::number(expectedSessionId);
 
     if (!QProcess::startDetached(updaterPath, args)) {
         if (errorOut)

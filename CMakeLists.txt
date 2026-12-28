@@ -119,7 +119,7 @@ target_include_directories(BGAssistant PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # 端口转发查 IP Helper 服务状态用 advapi32（OpenSCManager / QueryServiceStatus）；
 # elevation 提权用 ShellExecuteExW（MinGW 默认就会带 shell32，显式写上更稳）
 if(WIN32)
-    target_link_libraries(BGAssistant PRIVATE iphlpapi shell32 advapi32)
+    target_link_libraries(BGAssistant PRIVATE iphlpapi shell32 advapi32 userenv)
 endif()
 
 # 注意这里不能写 if(${QT_VERSION} ...)：变量为空时展开成 if( VERSION_LESS 6.1.0)，

@@ -694,10 +694,6 @@ void UpdateChecker::onReplyFinished()
             continue;
         info.assets.append(asset);
     }
-    if (info.assets.isEmpty()) {
-        finishWithError(QStringLiteral("Release 中没有可下载的附件。"));
-        return;
-    }
 
     info.newer = AppVersion::isNewer(info.version, AppVersion::current());
     if (!info.newer) {
@@ -708,7 +704,11 @@ void UpdateChecker::onReplyFinished()
 
     QString assetError;
     if (!selectReleaseAsset(&info, &assetError)) {
-        finishWithError(assetError);
+        // API 请求与 Release 信息解析已经成功；资产缺失/选择歧义属于后续下载准备问题，
+        // 仍应通过 finished(true, ...) 记录成功检查时间，再由控制器提示准备失败。
+        info.preparationError = assetError;
+        m_running = false;
+        emit finished(true, false, info, QString());
         return;
     }
 
@@ -1285,10 +1285,21 @@ void UpdateController::onCheckFinished(bool ok, bool canceled, const UpdateInfo 
         return;
     }
 
+    if (!info.valid) {
+        m_state = State::Idle;
+        if (wasManual) {
+            QMessageBox::warning(nullptr, QStringLiteral("检查更新"),
+                                 QStringLiteral("检查更新失败：未获得有效的 Release 信息。"));
+        } else {
+            qWarning() << "BG Assistant 自动检查更新失败: 返回的 Release 信息无效";
+        }
+        return;
+    }
+
     // 只有 HTTP 成功且解析出有效 Release 信息后才记录成功检查时间；
     // 失败/超时/限流/JSON 损坏不占用 24 小时自动检查间隔。
-    if (info.valid)
-        UpdateConfig::setLastCheckUtc(QDateTime::currentSecsSinceEpoch());
+    if (!UpdateConfig::setLastCheckUtc(QDateTime::currentSecsSinceEpoch()))
+        qWarning() << "BG Assistant 更新: 写入上次成功检查时间失败";
 
     if (!info.newer) {
         m_state = State::Idle;
@@ -1296,6 +1307,24 @@ void UpdateController::onCheckFinished(bool ok, bool canceled, const UpdateInfo 
             QMessageBox::information(nullptr, QStringLiteral("检查更新"),
                                      QStringLiteral("当前已是最新版本（%1）。")
                                          .arg(AppVersion::current()));
+        }
+        return;
+    }
+
+    if (!info.preparationError.isEmpty()) {
+        m_state = State::Idle;
+        if (wasManual) {
+            QMessageBox::warning(nullptr, QStringLiteral("检查更新"),
+                                 QStringLiteral("已获取最新版本信息，但无法准备更新：\n%1")
+                                     .arg(info.preparationError));
+        } else {
+            qWarning() << "BG Assistant 自动更新准备失败:" << info.preparationError;
+            if (m_tray) {
+                m_tray->showMessage(QStringLiteral("BG Assistant 更新"),
+                                    QStringLiteral("发现新版本但无法准备更新：%1")
+                                        .arg(info.preparationError),
+                                    QSystemTrayIcon::Warning, 10000);
+            }
         }
         return;
     }

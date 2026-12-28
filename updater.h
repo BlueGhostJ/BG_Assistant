@@ -29,6 +29,7 @@ struct UpdateInfo {
     QString name;
     QString body;
     QString htmlUrl;
+    QString preparationError;   // API 检查成功但更新准备（资产选择/摘要等）失败的原因
     QList<ReleaseAsset> assets;
     ReleaseAsset selectedAsset;
     QString expectedSha256;

@@ -128,11 +128,14 @@ qint64 UpdateConfig::lastCheckUtc()
     return ini.value(QStringLiteral("Update/LastCheck"), qint64(0)).toLongLong();
 }
 
-void UpdateConfig::setLastCheckUtc(qint64 seconds)
+bool UpdateConfig::setLastCheckUtc(qint64 seconds)
 {
-    AppConfig::ensureIniDir();
+    if (!AppConfig::ensureIniDir())
+        return false;
     QSettings ini(AppConfig::iniPath(), QSettings::IniFormat);
     ini.setValue(QStringLiteral("Update/LastCheck"), seconds);
+    ini.sync();
+    return ini.status() == QSettings::NoError;
 }
 
 bool UpdateConfig::isAutoCheckDue()

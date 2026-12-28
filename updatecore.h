@@ -50,7 +50,8 @@ void setAutoCheckEnabled(bool enabled);
 
 // 上次成功检查更新时间（UTC Unix 秒），0 表示从未成功检查。
 qint64 lastCheckUtc();
-void setLastCheckUtc(qint64 seconds);
+// 写入成功检查时间；返回是否确实写入成功（失败时由调用方记录日志）。
+bool setLastCheckUtc(qint64 seconds);
 
 // 是否到了自动检查的时间（默认每 24 小时一次）。
 bool isAutoCheckDue();
