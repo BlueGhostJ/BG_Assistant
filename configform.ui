@@ -197,6 +197,30 @@
         </widget>
        </item>
        <item>
+        <layout class="QHBoxLayout" name="checkUpdateLayout">
+         <item>
+          <widget class="QPushButton" name="checkUpdateButton">
+           <property name="text">
+            <string>检查更新</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="checkUpdateHorizontalSpacer">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+       <item>
         <widget class="QLabel" name="updateHintLabel">
          <property name="text">
           <string>发现新版本后会在后台下载并校验；安装前会再次确认，安装期间不会强制结束遮屏、路由管理、端口转发、多开管理等功能窗口。</string>

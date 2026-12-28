@@ -7,12 +7,14 @@ namespace Ui {
 class ConfigForm;
 }
 
+class UpdateController;
+
 class ConfigForm : public QDialog
 {
     Q_OBJECT
 
 public:
-    explicit ConfigForm(QWidget *parent = nullptr);
+    explicit ConfigForm(UpdateController *updateController = nullptr, QWidget *parent = nullptr);
     ~ConfigForm() override;
 
 private slots:
@@ -23,6 +25,7 @@ private slots:
 
 private:
     Ui::ConfigForm *ui;
+    UpdateController *m_updateController = nullptr;
     void loadSettings();
     void updatePasswordVisibility();
 };

@@ -150,20 +150,9 @@ int main(int argc, char *argv[])
     UpdateController updateController;
 
     QAction *showConfigAction = new QAction("设置", &trayMenu);
-    QObject::connect(showConfigAction, &QAction::triggered, []() {
-        ConfigForm configForm;
+    QObject::connect(showConfigAction, &QAction::triggered, [&updateController]() {
+        ConfigForm configForm(&updateController);
         configForm.exec();
-    });
-
-    QAction *checkUpdateAction = new QAction("检查更新", &trayMenu);
-    QObject::connect(checkUpdateAction, &QAction::triggered,
-                     &updateController, &UpdateController::checkManually);
-
-    QAction *showVersionAction = new QAction("显示当前版本", &trayMenu);
-    QObject::connect(showVersionAction, &QAction::triggered, []() {
-        QMessageBox::information(nullptr, QStringLiteral("BG Assistant"),
-                                 QStringLiteral("BG Assistant 当前版本：%1")
-                                     .arg(AppVersion::current()));
     });
 
     // 「系统」子菜单：系统级工具都收在这里
@@ -209,12 +198,12 @@ int main(int argc, char *argv[])
     });
 
     QAction *lockScreenAction = new QAction("遮屏", &trayMenu);
-    QObject::connect(lockScreenAction, &QAction::triggered, []() {
+    QObject::connect(lockScreenAction, &QAction::triggered, [&updateController]() {
         // 未设置密码时提示先设置密码，并直接打开设置界面便于用户设置。
         if (lockScreenPassword().isEmpty()) {
             QMessageBox::information(nullptr, QStringLiteral("神隐锁屏设置"),
                                      QStringLiteral("尚未设置解锁密码！请先设置密码。"));
-            ConfigForm configForm;
+            ConfigForm configForm(&updateController);
             configForm.exec();
             return;
         }
@@ -231,8 +220,6 @@ int main(int argc, char *argv[])
     QObject::connect(quitAction, &QAction::triggered, &app, &QApplication::quit);
 
     trayMenu.addAction(showConfigAction);
-    trayMenu.addAction(checkUpdateAction);
-    trayMenu.addAction(showVersionAction);
     trayMenu.addSeparator();
     trayMenu.addMenu(systemMenu);
     trayMenu.addMenu(sandboxMenu);

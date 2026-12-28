@@ -8,9 +8,11 @@
 #include <QIcon>
 #include <QSignalBlocker>
 #include <QMessageBox>
+#include <QTimer>
 
 #include "lockscreen.h"  // lockScreenKeepScreenOn / setLockScreenKeepScreenOn / 密码读写（ini 配置）
 #include "updatecore.h"  // 自动更新配置与当前版本号
+#include "updater.h"     // UpdateController::checkManually()
 
 #ifdef Q_OS_WIN
 namespace {
@@ -64,9 +66,10 @@ bool isAutoStartEnabled()
 } // namespace
 #endif // Q_OS_WIN
 
-ConfigForm::ConfigForm(QWidget *parent)
+ConfigForm::ConfigForm(UpdateController *updateController, QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::ConfigForm)
+    , m_updateController(updateController)
 {
     ui->setupUi(this);
     this->setWindowIcon(QIcon(QString(":/icon/icons/config.png"))); // 标题栏icon
@@ -82,6 +85,17 @@ ConfigForm::ConfigForm(QWidget *parent)
             this, &ConfigForm::applyKeepScreenOn);
     connect(ui->autoCheckUpdateCheckBox, &QCheckBox::toggled,
             this, &ConfigForm::applyAutoCheckUpdate);
+    connect(ui->checkUpdateButton, &QPushButton::clicked, this, [this]() {
+        UpdateController *controller = m_updateController;
+        // 先关闭设置窗口，再显示检查/下载进度或结果。
+        accept();
+        if (controller) {
+            QTimer::singleShot(0, controller, [controller]() {
+                controller->checkManually();
+            });
+        }
+    });
+    ui->checkUpdateButton->setEnabled(m_updateController != nullptr);
     connect(ui->savePasswordButton, &QPushButton::clicked,
             this, &ConfigForm::applyPassword);
 }
