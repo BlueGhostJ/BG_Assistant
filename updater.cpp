@@ -2,6 +2,7 @@
 #include "updatecore.h"
 
 #include <QAbstractButton>
+#include <QByteArrayView>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -433,7 +434,7 @@ QString UpdateVerify::fileSha256(const QString &filePath, QString *errorOut)
             return QString();
         }
         if (read > 0)
-            hash.addData(buffer.constData(), int(read));
+            hash.addData(QByteArrayView(buffer.constData(), qsizetype(read)));
     }
     return QString::fromLatin1(hash.result().toHex());
 }
@@ -1078,7 +1079,7 @@ public:
             return;
         if (total <= 0)
             return;
-        const int percent = int(qBound<qint64>(0, received * 100 / total, 100));
+        const int percent = int(qBound<qint64>(qint64(0), received * 100 / total, qint64(100)));
         m_progressBar->setValue(percent);
     }
 
