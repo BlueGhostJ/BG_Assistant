@@ -1,9 +1,76 @@
-#ifndef UPDATEGATE_H
-#define UPDATEGATE_H
+#ifndef UPDATECORE_H
+#define UPDATECORE_H
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
+#include <QtGlobal>
 
+// ===== 版本号 =====
+#ifndef BGASSISTANT_VERSION
+#define BGASSISTANT_VERSION "1.1"
+#endif
+
+namespace AppVersion {
+
+// 当前程序版本（例如 "1.1"）。
+QString current();
+
+// 解析版本号。兼容 "1.1"、"1.1.0"、"v1.1" 这类写法，只接受数字分段。
+// 解析成功返回 true，parts 非空时回填各段数字。
+bool parse(const QString &text, QVector<int> *parts = nullptr);
+
+// 数字版本比较：left > right 返回 1，相等返回 0，left < right 返回 -1。
+// 任一版本号无效时返回 0（调用方应先用 parse 判断有效性）。
+int compare(const QString &left, const QString &right);
+
+// candidate 是否为合法的、严格高于 baseline 的版本。
+// 任一版本号无效时一律返回 false（无效版本号不能触发更新）。
+bool isNewer(const QString &candidate, const QString &baseline);
+
+} // namespace AppVersion
+
+// ===== 自动更新配置 / 临时文件 / 状态记录 =====
+// 自动更新相关的配置、临时文件路径与更新状态记录。
+// 配置写在现有 BGAssistant.ini 的 [Update] 分组里，位置规则与程序其它配置一致。
+struct UpdateStateRecord {
+    QString target;
+    QString backup;
+    QString payload;
+    QString sha256;
+    QString phase;
+    quint32 pid = 0;   // 写入该状态的更新器进程 PID
+};
+
+namespace UpdateConfig {
+
+// 自动检查更新开关，默认开启。
+bool autoCheckEnabled();
+void setAutoCheckEnabled(bool enabled);
+
+// 上次检查更新时间（UTC Unix 秒），0 表示从未检查。
+qint64 lastCheckUtc();
+void setLastCheckUtc(qint64 seconds);
+
+// 是否到了自动检查的时间（默认每 24 小时一次）。
+bool isAutoCheckDue();
+
+QString updateDir();          // %LOCALAPPDATA%\BGAssistant\Update
+QString payloadFilePath();    // updateDir/payload.exe
+QString updaterFilePath();    // updateDir/updater.exe
+QString stateFilePath();      // updateDir/update-state.ini
+
+// 更新过程状态记录，用于更新器异常退出后的清理/恢复判断。
+bool writeState(const UpdateStateRecord &state);
+bool readState(UpdateStateRecord *state);
+void clearState();
+
+// 在目标 EXE 同目录生成一个当前不存在的唯一备份文件名。
+QString uniqueBackupPath(const QString &targetPath);
+
+} // namespace UpdateConfig
+
+// ===== 更新互斥 =====
 // 更新互斥：基于当前 EXE 完整路径命名的事件/互斥体。
 //  · 更新门事件：置位表示“正在更新”，普通实例检测到后禁止再启动新的功能子进程；
 //  · 启动锁：功能子进程启动与更新器最终扫描/替换之间串行化，消除“刚扫描完又冒出子进程”的竞态。
@@ -56,4 +123,4 @@ bool launchSelfFeature(const QStringList &extraArgs, bool requireAdmin, QString 
 
 } // namespace UpdateGate
 
-#endif // UPDATEGATE_H
+#endif // UPDATECORE_H

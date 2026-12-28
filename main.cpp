@@ -8,7 +8,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QMessageBox>
-#include "appversion.h"
+#include "updatecore.h"
 #include "chromemenu.h"
 #include "chromemultiopenform.h"
 #include "configform.h"
@@ -18,8 +18,7 @@
 #include "routemanager.h"
 #include "sandboxmenu.h"
 #include "selfupdate.h"
-#include "updatecontroller.h"
-#include "updategate.h"
+#include "updater.h"
 
 // 打开「系统路由管理」：当前进程已是管理员就直接开窗；否则用 runas 拉起一个新进程，
 // 由新进程的 RouteManager 分支显示窗口（对齐原版「管理员运行」+「参数处理」的做法）。

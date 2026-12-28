@@ -296,11 +296,8 @@ dir D:\Programs\Qt\6.12.0-static\lib\cmake\Qt6\Qt6Config.cmake
 ├── mainwindow.*        主窗口（预留，当前未显示）
 ├── configform.*        设置窗口（开机自启、锁屏常亮、锁屏密码）
 ├── appconfig.*         配置文件位置（exe 同目录优先，否则 %LOCALAPPDATA%\Programs\BGAssistant）
-├── appversion.*        版本号解析与数字比较（版本号由 CMake 注入）
-├── updateconfig.*      自动更新配置、临时目录与更新状态记录
-├── updategate.*        更新互斥事件/启动锁与功能子进程启动保护
-├── updatechecker.*     GitHub Release 检查、EXE 下载与 SHA-256/PE 校验
-├── updatecontroller.*  托盘自动更新流程与更新界面
+├── updatecore.*        版本号、自动更新配置与状态、更新门/启动锁
+├── updater.*           GitHub Release 检查、下载校验与托盘更新流程
 ├── selfupdate.*        单 EXE 更新模式（进程等待、文件替换、UAC、回滚）
 ├── lockscreen.*        神隐锁屏（全屏遮屏、盲打密码解锁）
 ├── routemanager.*      系统路由管理窗口（添加/删除路由 + 系统路由表弹窗）

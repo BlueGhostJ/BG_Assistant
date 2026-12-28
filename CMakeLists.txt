@@ -53,16 +53,10 @@ set(PROJECT_SOURCES
         appconfig.h
         aes.cpp
         aes.h
-        appversion.cpp
-        appversion.h
-        updateconfig.cpp
-        updateconfig.h
-        updategate.cpp
-        updategate.h
-        updatechecker.cpp
-        updatechecker.h
-        updatecontroller.cpp
-        updatecontroller.h
+        updatecore.cpp
+        updatecore.h
+        updater.cpp
+        updater.h
         selfupdate.cpp
         selfupdate.h
         resources.qrc

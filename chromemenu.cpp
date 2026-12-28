@@ -4,7 +4,7 @@
 #include <QMessageBox>
 #include <QStringList>
 
-#include "updategate.h"
+#include "updatecore.h"
 
 ChromeMenu::ChromeMenu(QWidget *parent)
     : QMenu(QStringLiteral("Chrome多开"), parent)

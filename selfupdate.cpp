@@ -14,11 +14,9 @@
 #endif
 
 #include "selfupdate.h"
-#include "appversion.h"
 #include "elevation.h"
-#include "updatechecker.h"
-#include "updateconfig.h"
-#include "updategate.h"
+#include "updatecore.h"
+#include "updater.h"
 
 #include <QApplication>
 #include <QCloseEvent>
