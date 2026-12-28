@@ -47,8 +47,10 @@
 namespace {
 
 const int kLaunchConfirmTimeoutMs = 30000;
+const int kHandshakeTimeoutMs = 30000;
 const DWORD kWaitingPollIntervalMs = 700;
 const DWORD kLaunchPollIntervalMs = 100;
+const DWORD kHandshakePollIntervalMs = 100;
 const DWORD kElevatedPollIntervalMs = 250;
 
 QString lastErrorText(DWORD code)
@@ -525,6 +527,11 @@ struct SelfUpdateOptions {
     QString gateName;
     QString startupEventName;
     QString readyEventName;
+    QString commitEventName;
+    QString cancelEventName;
+    QString commitAckEventName;
+    QString transactionId;
+    QString oldVersion;
     QString expectedUserSid;
     quint32 expectedSessionId = 0;
     unsigned long parentPid = 0;
@@ -628,6 +635,23 @@ bool parseSelfUpdateArguments(const QStringList &arguments, SelfUpdateOptions *o
         } else if (key == QStringLiteral("--ready-event")) {
             if (!requireValue(&result.readyEventName))
                 return false;
+        } else if (key == QStringLiteral("--commit-event")) {
+            if (!requireValue(&result.commitEventName))
+                return false;
+        } else if (key == QStringLiteral("--cancel-event")) {
+            if (!requireValue(&result.cancelEventName))
+                return false;
+        } else if (key == QStringLiteral("--commit-ack-event")) {
+            if (!requireValue(&result.commitAckEventName))
+                return false;
+        } else if (key == QStringLiteral("--transaction-id")) {
+            if (!requireValue(&result.transactionId))
+                return false;
+            result.transactionId = result.transactionId.trimmed();
+        } else if (key == QStringLiteral("--old-version")) {
+            if (!requireValue(&result.oldVersion))
+                return false;
+            result.oldVersion = result.oldVersion.trimmed();
         } else if (key == QStringLiteral("--expected-user-sid")) {
             if (!requireValue(&result.expectedUserSid))
                 return false;
@@ -671,8 +695,28 @@ bool parseSelfUpdateArguments(const QStringList &arguments, SelfUpdateOptions *o
     }
     if (result.gateName.isEmpty())
         result.gateName = UpdateGate::gateEventNameFor(result.targetPath);
-    if (result.startupEventName.isEmpty())
-        result.startupEventName = UpdateGate::makeUniqueEventName(QStringLiteral("Startup"));
+    if (result.transactionId.isEmpty())
+        result.transactionId = UpdateGate::makeUniqueEventName(QStringLiteral("Txn"));
+    if (result.oldVersion.isEmpty())
+        result.oldVersion = QStringLiteral("unknown");
+    // 更新器只能打开主程序预先创建的同步对象，不再自行创建任何握手事件/更新门。
+    if (result.readyEventName.isEmpty() || result.commitEventName.isEmpty()
+        || result.cancelEventName.isEmpty() || result.commitAckEventName.isEmpty()
+        || result.startupEventName.isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("缺少更新握手所需的事件参数。");
+        return false;
+    }
+    const QString eventPrefix = result.transactionId + QLatin1Char('_');
+    if (!result.readyEventName.startsWith(eventPrefix)
+        || !result.commitEventName.startsWith(eventPrefix)
+        || !result.cancelEventName.startsWith(eventPrefix)
+        || !result.commitAckEventName.startsWith(eventPrefix)
+        || !result.startupEventName.startsWith(eventPrefix)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("更新握手事件名称与更新事务 ID 不匹配。");
+        return false;
+    }
 
     *options = result;
     return true;
@@ -686,7 +730,13 @@ QStringList buildSelfUpdateArguments(const SelfUpdateOptions &options, bool elev
          << QStringLiteral("--payload") << QDir::toNativeSeparators(options.payloadPath)
          << QStringLiteral("--parent-pid") << QString::number(options.parentPid)
          << QStringLiteral("--gate-name") << options.gateName
-         << QStringLiteral("--startup-event") << options.startupEventName;
+         << QStringLiteral("--startup-event") << options.startupEventName
+         << QStringLiteral("--ready-event") << options.readyEventName
+         << QStringLiteral("--commit-event") << options.commitEventName
+         << QStringLiteral("--cancel-event") << options.cancelEventName
+         << QStringLiteral("--commit-ack-event") << options.commitAckEventName
+         << QStringLiteral("--transaction-id") << options.transactionId
+         << QStringLiteral("--old-version") << options.oldVersion;
     if (!options.sha256.isEmpty())
         args << QStringLiteral("--sha256") << options.sha256;
     if (!options.expectedUserSid.isEmpty())
@@ -755,40 +805,61 @@ public:
             CloseHandle(m_elevatedProcess);
             m_elevatedProcess = nullptr;
         }
-        if (m_startupEvent) {
-            CloseHandle(m_startupEvent);
-            m_startupEvent = nullptr;
-        }
-        closeGate();
+        closeAllSyncHandles();
     }
 
     bool initialize(QString *errorOut)
     {
-        m_gate = UpdateGate::openOrCreateUpdateGateByName(m_options.gateName, errorOut);
+        if (m_options.targetPath.isEmpty() || !QFileInfo::exists(m_options.targetPath)) {
+            if (errorOut)
+                *errorOut = QStringLiteral("找不到原程序文件：%1").arg(m_options.targetPath);
+            return false;
+        }
+
+        // 只打开主程序预先创建的同步对象，不允许更新器自行创建更新门或握手事件。
+        m_gate = UpdateGate::openUpdateGateByName(m_options.gateName, errorOut);
         if (!m_gate)
             return false;
 
-        if (!m_options.startupEventName.isEmpty()) {
-            m_startupEvent = static_cast<HANDLE>(
-                UpdateGate::createNamedEvent(m_options.startupEventName, true, false, errorOut));
-            if (!m_startupEvent) {
-                closeGate();
-                return false;
-            }
-            ResetEvent(m_startupEvent);
+        const auto openEvent = [&](const QString &name, HANDLE *out) -> bool {
+            *out = static_cast<HANDLE>(UpdateGate::openNamedEvent(name, errorOut));
+            return *out != nullptr;
+        };
+        if (!openEvent(m_options.readyEventName, &m_readyEvent)
+            || !openEvent(m_options.commitEventName, &m_commitEvent)
+            || !openEvent(m_options.cancelEventName, &m_cancelEvent)
+            || !openEvent(m_options.commitAckEventName, &m_commitAckEvent)
+            || !openEvent(m_options.startupEventName, &m_startupEvent)) {
+            closeAllSyncHandles();
+            return false;
         }
 
-        // 通知普通模式主进程：更新器已接管更新门，可以正常退出。
-        if (!m_options.readyEventName.isEmpty())
-            UpdateGate::signalEventByName(m_options.readyEventName);
+        // 主程序若已发出取消，不得再宣告 READY。
+        if (WaitForSingleObject(m_cancelEvent, 0) == WAIT_OBJECT_0) {
+            if (errorOut)
+                *errorOut = QStringLiteral("主程序已取消本次更新。");
+            closeAllSyncHandles();
+            return false;
+        }
+
+        if (!SetEvent(m_readyEvent)) {
+            if (errorOut) {
+                *errorOut = QStringLiteral("无法发送更新就绪信号：%1")
+                                .arg(lastErrorText(GetLastError()));
+            }
+            closeAllSyncHandles();
+            return false;
+        }
         return true;
     }
 
     void begin()
     {
-        m_phase = Phase::Waiting;
-        setCancelAvailable(true);
-        m_timer->setInterval(int(kWaitingPollIntervalMs));
+        // 先进入握手阶段，只有收到主程序 COMMIT 后才开始等待旧进程和执行替换。
+        m_phase = Phase::Handshaking;
+        setCancelAvailable(false);
+        m_handshakeTimer.start();
+        m_timer->setInterval(int(kHandshakePollIntervalMs));
         m_timer->start();
         QTimer::singleShot(0, this, [this]() { onTimer(); });
     }
@@ -807,6 +878,7 @@ protected:
 
 private:
     enum class Phase {
+        Handshaking,
         Waiting,
         Launching,
         Elevating,
@@ -835,12 +907,32 @@ private:
         }
     }
 
+    static void closeEventHandle(HANDLE &handle)
+    {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    }
+
+    void closeHandshakeEvents()
+    {
+        closeEventHandle(m_readyEvent);
+        closeEventHandle(m_commitEvent);
+        closeEventHandle(m_cancelEvent);
+        closeEventHandle(m_commitAckEvent);
+    }
+
     void closeStartupEvent()
     {
-        if (m_startupEvent) {
-            CloseHandle(m_startupEvent);
-            m_startupEvent = nullptr;
-        }
+        closeEventHandle(m_startupEvent);
+    }
+
+    void closeAllSyncHandles()
+    {
+        closeHandshakeEvents();
+        closeStartupEvent();
+        closeGate();
     }
 
     void cleanupPayloadFiles()
@@ -857,6 +949,9 @@ private:
         if (m_finished)
             return;
         switch (m_phase) {
+        case Phase::Handshaking:
+            pollHandshake();
+            break;
         case Phase::Waiting:
             pollWaiting();
             break;
@@ -869,6 +964,61 @@ private:
         case Phase::Finished:
             break;
         }
+    }
+
+    void pollHandshake()
+    {
+        if (m_finished)
+            return;
+        if (WaitForSingleObject(m_cancelEvent, 0) == WAIT_OBJECT_0) {
+            rejectHandshake(QStringLiteral("收到主程序取消信号，退出更新模式"));
+            return;
+        }
+        if (WaitForSingleObject(m_commitEvent, 0) == WAIT_OBJECT_0) {
+            if (WaitForSingleObject(m_gate, 0) != WAIT_OBJECT_0) {
+                rejectHandshake(QStringLiteral("更新门未启用，拒绝执行更新"));
+                return;
+            }
+            if (!SetEvent(m_commitAckEvent)) {
+                rejectHandshake(QStringLiteral("无法确认更新提交：%1")
+                                    .arg(lastErrorText(GetLastError())));
+                return;
+            }
+            // 主程序已正式提交更新任务：进入等待旧进程阶段并显示等待窗口。
+            m_phase = Phase::Waiting;
+            m_statusLabel->setText(waitingMessageText());
+            m_detailLabel->clear();
+            setCancelAvailable(true);
+            m_timer->setInterval(int(kWaitingPollIntervalMs));
+            show();
+            raise();
+            activateWindow();
+            QTimer::singleShot(0, this, [this]() { onTimer(); });
+            return;
+        }
+        if (m_handshakeTimer.elapsed() >= kHandshakeTimeoutMs)
+            rejectHandshake(QStringLiteral("等待主程序提交更新超时"));
+    }
+
+    void abortForMainCancel()
+    {
+        qWarning() << "BG Assistant 更新: 收到主程序取消信号，终止更新流程";
+        m_timer->stop();
+        m_finished = true;
+        m_phase = Phase::Finished;
+        closeAllSyncHandles();
+        // 主程序仍在运行（启动安装失败后继续运行），不要额外重启旧版本。
+        QCoreApplication::exit(2);
+    }
+
+    void rejectHandshake(const QString &reason)
+    {
+        qWarning() << "BG Assistant 更新: 握手未通过，退出更新模式:" << reason;
+        m_timer->stop();
+        m_finished = true;
+        m_phase = Phase::Finished;
+        closeAllSyncHandles();
+        QCoreApplication::exit(2);
     }
 
     void showWaitingEntries(const QList<ProcessEntry> &entries)
@@ -911,6 +1061,10 @@ private:
 
     void pollWaiting()
     {
+        if (m_cancelEvent && WaitForSingleObject(m_cancelEvent, 0) == WAIT_OBJECT_0) {
+            abortForMainCancel();
+            return;
+        }
         QList<ProcessEntry> entries;
         QString scanError;
         if (!collectBlockingProcesses(m_options.targetPath, &entries, &scanError)) {
@@ -1079,16 +1233,35 @@ private:
 
         const QString backupPath = UpdateConfig::uniqueBackupPath(target);
 
-        // 在替换前记录状态，供更新器异常退出后下一次启动恢复/清理。
+        // 更新事务状态是替换前的必要条件：写入并重新读取校验都成功后才允许 ReplaceFileW。
         UpdateStateRecord state;
+        state.transactionId = m_options.transactionId;
         state.target = m_options.targetPath;
         state.backup = backupPath;
         state.payload = m_options.payloadPath;
         state.sha256 = m_options.sha256;
+        state.newVersion = AppVersion::current();
+        state.oldVersion = m_options.oldVersion;
         state.phase = QStringLiteral("Replacing");
         state.pid = static_cast<quint32>(GetCurrentProcessId());
-        if (!UpdateConfig::writeState(state))
-            qWarning() << "BG Assistant 更新: 写入更新状态文件失败";
+
+        QString stateError;
+        if (!UpdateConfig::writeState(state, &stateError)) {
+            if (QFileInfo::exists(stagePath))
+                DeleteFileW(stageWide.c_str());
+            UpdateConfig::clearState();
+            *errorOut = QStringLiteral("无法写入更新事务状态文件，已停止更新：%1。请检查配置目录权限和磁盘空间。")
+                            .arg(stateError);
+            return ReplaceOutcome::Failed;
+        }
+        if (!UpdateConfig::verifyState(state, &stateError)) {
+            if (QFileInfo::exists(stagePath))
+                DeleteFileW(stageWide.c_str());
+            UpdateConfig::clearState();
+            *errorOut = QStringLiteral("更新事务状态文件校验失败，已停止更新：%1。请检查配置目录权限和磁盘空间。")
+                            .arg(stateError);
+            return ReplaceOutcome::Failed;
+        }
 
         const std::wstring targetWide = target.toStdWString();
         const std::wstring backupWide = backupPath.toStdWString();
@@ -1138,8 +1311,50 @@ private:
         }
 
         state.phase = QStringLiteral("Launching");
-        if (!UpdateConfig::writeState(state))
-            qWarning() << "BG Assistant 更新: 更新状态文件失败";
+        stateError.clear();
+        if (!UpdateConfig::writeState(state, &stateError)
+            || !UpdateConfig::verifyState(state, &stateError)) {
+            const QString stateFailure = stateError;
+            // 新版尚未启动：复制一份备份来恢复原程序，原 .bak- 备份文件保留不删除。
+            QString failedPath = target + QStringLiteral(".failed-")
+                                 + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))
+                                 + QLatin1Char('-') + QString::number(GetCurrentProcessId());
+            int failedSuffix = 1;
+            while (QFileInfo::exists(failedPath))
+                failedPath += QLatin1Char('-') + QString::number(failedSuffix++);
+            const std::wstring failedWide = failedPath.toStdWString();
+
+            QString restoreStage = target + QStringLiteral(".restore-")
+                                   + QString::number(GetCurrentProcessId())
+                                   + QLatin1Char('-') + QString::number(QDateTime::currentMSecsSinceEpoch());
+            while (QFileInfo::exists(restoreStage))
+                restoreStage += QLatin1Char('_');
+            const std::wstring restoreStageWide = restoreStage.toStdWString();
+
+            BOOL restored = FALSE;
+            if (CopyFileW(backupWide.c_str(), restoreStageWide.c_str(), TRUE)) {
+                restored = ReplaceFileW(targetWide.c_str(), restoreStageWide.c_str(),
+                                        failedWide.c_str(), 0, nullptr, nullptr);
+                if (!restored && QFileInfo::exists(restoreStage))
+                    DeleteFileW(restoreStageWide.c_str());
+            }
+            if (restored) {
+                if (QFileInfo::exists(failedPath))
+                    QFile::remove(failedPath);
+                // 恢复成功也保留 .bak- 备份文件和事务状态信息，等待下一次启动清理。
+                *errorOut = QStringLiteral("替换程序文件后更新状态写入/校验失败，已恢复原程序（旧版本备份保留在：%1）：%2")
+                                .arg(backupPath, stateFailure);
+                return ReplaceOutcome::Failed;
+            }
+
+            // 无法恢复时保留旧版本备份和事务信息，绝不启动新版或删除备份。
+            state.phase = QStringLiteral("Replacing");
+            UpdateConfig::writeState(state, nullptr);
+            *backupPathOut = backupPath;
+            *errorOut = QStringLiteral("替换程序文件后更新状态写入/校验失败（%1），且无法自动恢复原程序；旧版本备份保留在：%2")
+                            .arg(stateFailure, backupPath);
+            return ReplaceOutcome::FailedBroken;
+        }
 
         backupPathOut->clear();
         *backupPathOut = backupPath;
@@ -1238,8 +1453,12 @@ private:
             ResetEvent(m_startupEvent);
 
         QStringList args;
-        if (!m_options.startupEventName.isEmpty())
+        if (!m_options.startupEventName.isEmpty()) {
             args << QStringLiteral("--startup-event") << m_options.startupEventName;
+            const qint64 startupDeadlineMs =
+                QDateTime::currentMSecsSinceEpoch() + kLaunchConfirmTimeoutMs - 3000;
+            args << QStringLiteral("--startup-deadline-ms") << QString::number(startupDeadlineMs);
+        }
 
         QString launchError;
         HANDLE process = nullptr;
@@ -1285,22 +1504,26 @@ private:
             m_timer->stop();
             m_finished = true;
             m_phase = Phase::Finished;
-            closeGate();
             if (m_childProcess) {
                 // 不结束新进程，只关闭句柄；它可能仍在运行，不能在占用 EXE 时盲目回滚。
                 CloseHandle(m_childProcess);
                 m_childProcess = nullptr;
             }
-            closeStartupEvent();
+            closeAllSyncHandles();
             // 标记为超时遗留，下一次启动不会自动删除备份，便于用户手动恢复。
             UpdateStateRecord timeoutState;
+            timeoutState.transactionId = m_options.transactionId;
             timeoutState.target = m_options.targetPath;
             timeoutState.backup = m_backupPath;
             timeoutState.payload = m_options.payloadPath;
             timeoutState.sha256 = m_options.sha256;
+            timeoutState.newVersion = AppVersion::current();
+            timeoutState.oldVersion = m_options.oldVersion;
             timeoutState.phase = QStringLiteral("Timeout");
             timeoutState.pid = static_cast<quint32>(GetCurrentProcessId());
-            UpdateConfig::writeState(timeoutState);
+            QString timeoutStateError;
+            if (!UpdateConfig::writeState(timeoutState, &timeoutStateError))
+                qWarning() << "BG Assistant 更新: 写入超时状态文件失败:" << timeoutStateError;
             close();
             QMessageBox::warning(
                 nullptr, QStringLiteral("BG Assistant 更新"),
@@ -1323,8 +1546,7 @@ private:
             CloseHandle(m_childProcess);
             m_childProcess = nullptr;
         }
-        closeStartupEvent();
-        closeGate();
+        closeAllSyncHandles();
 
         if (!m_backupPath.isEmpty() && QFileInfo::exists(m_backupPath)) {
             if (!QFile::remove(m_backupPath))
@@ -1427,9 +1649,8 @@ private:
             CloseHandle(m_childProcess);
             m_childProcess = nullptr;
         }
-        closeStartupEvent();
         UpdateConfig::clearState();
-        closeGate();
+        closeAllSyncHandles();
         const bool restarted = restartOldVersion();
         close();
 
@@ -1496,12 +1717,17 @@ private:
     }
 
     SelfUpdateOptions m_options;
-    Phase m_phase = Phase::Waiting;
+    Phase m_phase = Phase::Handshaking;
     HANDLE m_gate = nullptr;
     HANDLE m_startupEvent = nullptr;
+    HANDLE m_readyEvent = nullptr;
+    HANDLE m_commitEvent = nullptr;
+    HANDLE m_cancelEvent = nullptr;
+    HANDLE m_commitAckEvent = nullptr;
     HANDLE m_childProcess = nullptr;
     HANDLE m_elevatedProcess = nullptr;
     QTimer *m_timer = nullptr;
+    QElapsedTimer m_handshakeTimer;
     QElapsedTimer m_launchTimer;
     QLabel *m_statusLabel = nullptr;
     QLabel *m_detailLabel = nullptr;
@@ -1524,18 +1750,15 @@ int run(const QStringList &arguments)
     SelfUpdateOptions options;
     QString error;
     if (!parseSelfUpdateArguments(arguments, &options, &error)) {
-        QMessageBox::critical(nullptr, QStringLiteral("BG Assistant 更新"),
-                              QStringLiteral("更新参数无效：\n%1").arg(error));
+        qWarning() << "BG Assistant 更新模式参数无效:" << error;
         return 2;
     }
 
     SelfUpdater updater(options);
     if (!updater.initialize(&error)) {
-        QMessageBox::critical(nullptr, QStringLiteral("BG Assistant 更新"),
-                              QStringLiteral("无法进入更新模式：\n%1").arg(error));
+        qWarning() << "BG Assistant 无法进入更新模式:" << error;
         return 2;
     }
-    updater.show();
     updater.begin();
     return QCoreApplication::exec();
 #else
@@ -1584,7 +1807,7 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
 
     const QString target = UpdateGate::normalizeExePath(QCoreApplication::applicationFilePath());
 
-    // 先进入更新状态，阻止其它实例/主程序继续启动新的功能子进程。
+    // 主程序先创建更新门，初始不置位；收到更新器 READY 后才置位阻止新功能子进程。
     QString gateError;
     void *gate = UpdateGate::createUpdateGate(target, &gateError);
     if (!gate) {
@@ -1594,45 +1817,117 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
     }
 
     const QString updateDir = UpdateConfig::updateDir();
-    if (!QDir().mkpath(updateDir)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("无法创建更新临时目录：%1").arg(updateDir);
-        UpdateGate::closeUpdateGate(gate);
-        return false;
-    }
     const QString updaterPath = UpdateConfig::updaterFilePath();
+    HANDLE readyEvent = nullptr;
+    HANDLE commitEvent = nullptr;
+    HANDLE cancelEvent = nullptr;
+    HANDLE commitAckEvent = nullptr;
+    HANDLE startupEvent = nullptr;
+    HANDLE updaterProcess = nullptr;
+    bool updaterFilePrepared = false;
+
+    auto closeEventHandle = [](HANDLE &handle) {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    };
+    auto closeSyncObjects = [&]() {
+        closeEventHandle(readyEvent);
+        closeEventHandle(commitEvent);
+        closeEventHandle(cancelEvent);
+        closeEventHandle(commitAckEvent);
+        closeEventHandle(startupEvent);
+        if (gate) {
+            UpdateGate::closeUpdateGate(gate);
+            gate = nullptr;
+        }
+    };
+    auto failBeforeStart = [&](const QString &message) -> bool {
+        if (gate)
+            UpdateGate::setUpdateGate(gate, false, nullptr);
+        closeSyncObjects();
+        if (updaterFilePrepared)
+            QFile::remove(updaterPath);
+        if (errorOut)
+            *errorOut = message;
+        return false;
+    };
+    auto cancelAndFail = [&](const QString &reason) -> bool {
+        if (cancelEvent)
+            SetEvent(cancelEvent);
+        if (gate)
+            UpdateGate::setUpdateGate(gate, false, nullptr);
+
+        if (updaterProcess) {
+            // 先等待更新器响应 CANCEL 并自行退出；超时后终止这个临时更新进程并再次确认退出。
+            DWORD waitResult = WaitForSingleObject(updaterProcess, 5000);
+            if (waitResult != WAIT_OBJECT_0) {
+                TerminateProcess(updaterProcess, 1);
+                waitResult = WaitForSingleObject(updaterProcess, 3000);
+            }
+            if (waitResult != WAIT_OBJECT_0) {
+                const DWORD pid = GetProcessId(updaterProcess);
+                CloseHandle(updaterProcess);
+                updaterProcess = nullptr;
+                closeSyncObjects();
+                if (errorOut) {
+                    *errorOut = reason
+                        + QStringLiteral("；已发送取消信号，但更新程序仍未退出（PID %1），请稍后重试。").arg(pid);
+                }
+                return false;
+            }
+            CloseHandle(updaterProcess);
+            updaterProcess = nullptr;
+        }
+
+        closeSyncObjects();
+        if (updaterFilePrepared)
+            QFile::remove(updaterPath);
+        if (errorOut)
+            *errorOut = reason;
+        return false;
+    };
+
+    if (!QDir().mkpath(updateDir)) {
+        return failBeforeStart(QStringLiteral("无法创建更新临时目录：%1").arg(updateDir));
+    }
 
     const std::wstring payloadWide = QDir::toNativeSeparators(payload).toStdWString();
     const std::wstring updaterWide = QDir::toNativeSeparators(updaterPath).toStdWString();
+    updaterFilePrepared = true;
     if (!CopyFileW(payloadWide.c_str(), updaterWide.c_str(), FALSE)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("无法准备更新程序 updater.exe：%1")
-                            .arg(lastErrorText(GetLastError()));
-        UpdateGate::closeUpdateGate(gate);
-        return false;
+        return failBeforeStart(QStringLiteral("无法准备更新程序 updater.exe：%1")
+                                   .arg(lastErrorText(GetLastError())));
     }
     const QString updaterHash = UpdateVerify::fileSha256(updaterPath, &hashError);
     if (updaterHash.isEmpty()
         || updaterHash.compare(expectedSha256, Qt::CaseInsensitive) != 0) {
-        QFile::remove(updaterPath);
-        if (errorOut)
-            *errorOut = QStringLiteral("复制更新程序后 SHA-256 校验失败。");
-        UpdateGate::closeUpdateGate(gate);
-        return false;
+        return failBeforeStart(QStringLiteral("复制更新程序后 SHA-256 校验失败。"));
     }
 
-    const QString readyEventName = UpdateGate::makeUniqueEventName(QStringLiteral("UpdateReady"));
+    const QString transactionId = UpdateGate::makeUniqueEventName(QStringLiteral("Txn"));
+    const QString readyEventName = transactionId + QStringLiteral("_Ready");
+    const QString commitEventName = transactionId + QStringLiteral("_Commit");
+    const QString cancelEventName = transactionId + QStringLiteral("_Cancel");
+    const QString commitAckEventName = transactionId + QStringLiteral("_Accept");
+    const QString startupEventName = transactionId + QStringLiteral("_Startup");
+
+    auto createSyncEvent = [](const QString &name, HANDLE *out, QString *err) -> bool {
+        if (err)
+            err->clear();
+        *out = static_cast<HANDLE>(UpdateGate::createNamedEvent(name, true, false, err));
+        return *out != nullptr;
+    };
     QString eventError;
-    HANDLE readyEvent = static_cast<HANDLE>(
-        UpdateGate::createNamedEvent(readyEventName, true, false, &eventError));
-    if (!readyEvent) {
-        if (errorOut)
-            *errorOut = QStringLiteral("无法创建更新握手事件：%1").arg(eventError);
-        UpdateGate::closeUpdateGate(gate);
-        return false;
+    if (!createSyncEvent(readyEventName, &readyEvent, &eventError)
+        || !createSyncEvent(commitEventName, &commitEvent, &eventError)
+        || !createSyncEvent(cancelEventName, &cancelEvent, &eventError)
+        || !createSyncEvent(commitAckEventName, &commitAckEvent, &eventError)
+        || !createSyncEvent(startupEventName, &startupEvent, &eventError)) {
+        return failBeforeStart(QStringLiteral("无法创建更新握手事件：%1").arg(eventError));
     }
 
-    const QString startupEventName = UpdateGate::makeUniqueEventName(QStringLiteral("Startup"));
     const QString gateName = UpdateGate::gateEventNameFor(target);
     const QString expectedUserSid = currentProcessUserSidString();
     const DWORD expectedSessionId = currentProcessSessionId();
@@ -1644,31 +1939,112 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
          << QStringLiteral("--gate-name") << gateName
          << QStringLiteral("--startup-event") << startupEventName
          << QStringLiteral("--ready-event") << readyEventName
+         << QStringLiteral("--commit-event") << commitEventName
+         << QStringLiteral("--cancel-event") << cancelEventName
+         << QStringLiteral("--commit-ack-event") << commitAckEventName
+         << QStringLiteral("--transaction-id") << transactionId
+         << QStringLiteral("--old-version") << AppVersion::current()
          << QStringLiteral("--sha256") << expectedSha256.toLower();
     if (!expectedUserSid.isEmpty())
         args << QStringLiteral("--expected-user-sid") << expectedUserSid;
     if (expectedSessionId != 0)
         args << QStringLiteral("--expected-session-id") << QString::number(expectedSessionId);
 
-    if (!QProcess::startDetached(updaterPath, args)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("无法启动更新程序 updater.exe。");
-        CloseHandle(readyEvent);
-        UpdateGate::closeUpdateGate(gate);
-        return false;
+    // 使用 CreateProcessW 启动临时 updater.exe，保留进程句柄用于握手/取消确认，禁止再次使用 Detached。
+    const QString updaterNative = QDir::toNativeSeparators(updaterPath);
+    const std::wstring updaterExeWide = updaterNative.toStdWString();
+    const std::wstring cmdLineWide = buildCommandLine(updaterNative, args).toStdWString();
+    std::vector<wchar_t> cmdBuffer(cmdLineWide.begin(), cmdLineWide.end());
+    cmdBuffer.push_back(L'\0');
+    const std::wstring workDirWide = QDir::toNativeSeparators(updateDir).toStdWString();
+    STARTUPINFOW startupInfo = {};
+    startupInfo.cb = sizeof(startupInfo);
+    PROCESS_INFORMATION processInfo = {};
+    if (!CreateProcessW(updaterExeWide.c_str(), cmdBuffer.data(), nullptr, nullptr, FALSE, 0,
+                        nullptr, workDirWide.c_str(), &startupInfo, &processInfo)) {
+        return failBeforeStart(QStringLiteral("无法启动更新程序 updater.exe：%1")
+                                   .arg(lastErrorText(GetLastError())));
+    }
+    CloseHandle(processInfo.hThread);
+    updaterProcess = processInfo.hProcess;
+
+    auto waitForSignalOrExit = [&](HANDLE signalEvent, DWORD timeoutMs, bool *processExited,
+                                   DWORD *exitCodeOut, DWORD *waitErrorOut) -> bool {
+        if (processExited)
+            *processExited = false;
+        if (exitCodeOut)
+            *exitCodeOut = 0;
+        if (waitErrorOut)
+            *waitErrorOut = 0;
+        const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+        while (true) {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) {
+                if (waitErrorOut)
+                    *waitErrorOut = WAIT_TIMEOUT;
+                return false;
+            }
+            HANDLE handles[2] = {signalEvent, updaterProcess};
+            const DWORD remaining = static_cast<DWORD>(deadline - now);
+            const DWORD waitResult = WaitForMultipleObjects(2, handles, FALSE, remaining);
+            if (waitResult == WAIT_OBJECT_0)
+                return true;
+            if (waitResult == WAIT_OBJECT_0 + 1) {
+                if (WaitForSingleObject(signalEvent, 0) == WAIT_OBJECT_0)
+                    return true;
+                if (processExited)
+                    *processExited = true;
+                if (exitCodeOut)
+                    GetExitCodeProcess(updaterProcess, exitCodeOut);
+                if (waitErrorOut)
+                    *waitErrorOut = WAIT_OBJECT_0 + 1;
+                return false;
+            }
+            if (waitErrorOut)
+                *waitErrorOut = waitResult == WAIT_FAILED ? GetLastError() : waitResult;
+            return false;
+        }
+    };
+
+    bool processExited = false;
+    DWORD exitCode = 0;
+    DWORD waitError = 0;
+    if (!waitForSignalOrExit(readyEvent, 15000, &processExited, &exitCode, &waitError)) {
+        if (processExited) {
+            return cancelAndFail(QStringLiteral("更新程序在发送就绪信号前已退出（退出码 %1）。").arg(exitCode));
+        }
+        if (waitError == WAIT_TIMEOUT) {
+            return cancelAndFail(QStringLiteral("更新程序启动超时（15 秒内未收到就绪信号），已取消本次更新。"));
+        }
+        return cancelAndFail(QStringLiteral("等待更新程序就绪失败（%1）。").arg(lastErrorText(waitError)));
     }
 
-    const DWORD readyWait = WaitForSingleObject(readyEvent, 15000);
-    CloseHandle(readyEvent);
-    if (readyWait != WAIT_OBJECT_0) {
-        if (errorOut)
-            *errorOut = QStringLiteral("更新程序启动超时，请重试。");
-        UpdateGate::closeUpdateGate(gate);
-        return false;
+    // 收到 READY：置位更新门，发送 COMMIT，并等待更新器确认接管。
+    if (!UpdateGate::setUpdateGate(gate, true, &gateError)) {
+        return cancelAndFail(QStringLiteral("无法启用更新门：%1").arg(gateError));
+    }
+    if (!SetEvent(commitEvent)) {
+        const DWORD error = GetLastError();
+        return cancelAndFail(QStringLiteral("无法发送更新提交信号：%1").arg(lastErrorText(error)));
     }
 
-    // 更新器已经持有更新门事件，主进程可以正常退出。
-    UpdateGate::closeUpdateGate(gate);
+    processExited = false;
+    exitCode = 0;
+    waitError = 0;
+    if (!waitForSignalOrExit(commitAckEvent, 10000, &processExited, &exitCode, &waitError)) {
+        if (processExited) {
+            return cancelAndFail(QStringLiteral("更新程序在确认接管前已退出（退出码 %1）。").arg(exitCode));
+        }
+        if (waitError == WAIT_TIMEOUT) {
+            return cancelAndFail(QStringLiteral("更新程序未在期限内确认接管更新任务，已取消本次更新。"));
+        }
+        return cancelAndFail(QStringLiteral("等待更新程序确认接管失败（%1）。").arg(lastErrorText(waitError)));
+    }
+
+    // 正常交接：关闭主进程持有的句柄即可；更新器持有更新门句柄，事件保持置位。
+    CloseHandle(updaterProcess);
+    updaterProcess = nullptr;
+    closeSyncObjects();
     return true;
 #else
     Q_UNUSED(payloadPath)
@@ -1685,6 +2061,16 @@ QString startupEventNameFromArgs(const QStringList &arguments)
     if (optionValue(arguments, QStringLiteral("--startup-event"), &name))
         return name.trimmed();
     return QString();
+}
+
+qint64 startupDeadlineMsFromArgs(const QStringList &arguments)
+{
+    QString value;
+    if (!optionValue(arguments, QStringLiteral("--startup-deadline-ms"), &value))
+        return 0;
+    bool ok = false;
+    const qint64 deadline = value.trimmed().toLongLong(&ok);
+    return ok ? deadline : 0;
 }
 
 void recoverStaleUpdate(const QString &currentExePath)

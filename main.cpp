@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QProcess>
 #include <QTimer>
+#include <QDateTime>
 #include <QMessageBox>
 #include <QNetworkProxyFactory>
 #include <QDebug>
@@ -278,24 +279,54 @@ int main(int argc, char *argv[])
 
     MainWindow mainWindow;
 
-    // 更新器启动新版时会传入 --startup-event：必须等 Qt 事件循环真正开始调度事件后，
-    // 且托盘等核心组件可用时才发送一次启动成功确认；在此之前不得删除旧版本备份。
+    // 更新器启动新版时会传入 --startup-event / --startup-deadline-ms：
+    // 必须等 Qt 事件循环真正开始调度事件后，再在期限内定时重试确认，直到托盘可用且事件发送成功。
+    bool startupSignalSent = false;
+    bool startupConfirmStarted = false;
+    qint64 startupConfirmDeadlineMs = 0;
+    QString startupConfirmError;
+    QTimer startupConfirmTimer;
+    auto attemptStartupSignal = [&]() {
+        if (startupSignalSent || !startupConfirmStarted || startupEventName.isEmpty())
+            return;
+        if (startupConfirmDeadlineMs > 0
+            && QDateTime::currentMSecsSinceEpoch() >= startupConfirmDeadlineMs) {
+            startupConfirmTimer.stop();
+            qWarning() << "BG Assistant 启动确认超过期限，停止重试:"
+                       << startupEventName << startupConfirmError;
+            return;
+        }
+        if (!QSystemTrayIcon::isSystemTrayAvailable() || !trayIcon.isVisible()) {
+            startupConfirmError = QStringLiteral("系统托盘暂不可用");
+            return;
+        }
+        if (UpdateGate::signalEventByName(startupEventName)) {
+            startupSignalSent = true;
+            startupConfirmTimer.stop();
+            startupConfirmError.clear();
+        } else {
+            startupConfirmError = QStringLiteral("启动确认事件不存在或发送失败");
+        }
+    };
     if (!startupEventName.isEmpty()) {
-        bool startupSignalSent = false;
+        const qint64 passedDeadlineMs = SelfUpdate::startupDeadlineMsFromArgs(appArguments);
+        startupConfirmTimer.setInterval(500);
+        QObject::connect(&startupConfirmTimer, &QTimer::timeout, &app, attemptStartupSignal);
+        // 两级 0ms 调度确保事件循环已真正开始处理事件，再开始尝试发送启动确认。
         QTimer::singleShot(0, &app,
-                           [&app, &trayIcon, &startupSignalSent, startupEventName]() {
-            // 第一轮事件循环已开始调度，再排入一次队列调用，确保事件循环正在正常处理事件。
+                           [&app, startupEventName, passedDeadlineMs, &startupConfirmStarted,
+                            &startupConfirmDeadlineMs, &startupConfirmTimer,
+                            &attemptStartupSignal]() {
             QTimer::singleShot(0, &app,
-                               [&trayIcon, &startupSignalSent, startupEventName]() {
-                if (startupSignalSent)
-                    return;
-                if (!QSystemTrayIcon::isSystemTrayAvailable() || !trayIcon.isVisible()) {
-                    qWarning() << "BG Assistant 启动确认未发送：系统托盘不可用";
-                    return;
-                }
-                startupSignalSent = true;
-                if (!UpdateGate::signalEventByName(startupEventName))
-                    qWarning() << "BG Assistant 启动确认事件发送失败:" << startupEventName;
+                               [startupEventName, passedDeadlineMs, &startupSignalSent,
+                                &startupConfirmStarted, &startupConfirmDeadlineMs,
+                                &startupConfirmTimer, &attemptStartupSignal]() {
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                startupConfirmDeadlineMs = passedDeadlineMs > 0 ? passedDeadlineMs : now + 15000;
+                startupConfirmStarted = true;
+                attemptStartupSignal();
+                if (!startupSignalSent)
+                    startupConfirmTimer.start();
             });
         });
     }

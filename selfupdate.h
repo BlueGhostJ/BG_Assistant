@@ -16,6 +16,8 @@ bool launchInstaller(const QString &payloadPath, const QString &expectedSha256, 
 
 // 从普通模式命令行里提取 --startup-event 的值（没有则返回空串）。
 QString startupEventNameFromArgs(const QStringList &arguments);
+// 从新版启动命令行里提取 --startup-deadline-ms 的值（没有则返回 0）。
+qint64 startupDeadlineMsFromArgs(const QStringList &arguments);
 
 // 普通模式启动时清理更新器异常退出遗留的状态/备份/临时文件。
 void recoverStaleUpdate(const QString &currentExePath);

@@ -173,22 +173,41 @@ QString UpdateConfig::stateFilePath()
     return QDir(updateDir()).filePath(QStringLiteral("update-state.ini"));
 }
 
-bool UpdateConfig::writeState(const UpdateStateRecord &state)
+bool UpdateConfig::writeState(const UpdateStateRecord &state, QString *errorOut)
 {
-    if (!QDir().mkpath(updateDir()))
+    if (errorOut)
+        errorOut->clear();
+    const QString dir = updateDir();
+    if (!QDir().mkpath(dir)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("无法创建更新临时目录：%1").arg(dir);
         return false;
+    }
 
     QSettings ini(stateFilePath(), QSettings::IniFormat);
     ini.beginGroup(QStringLiteral("UpdateState"));
+    ini.setValue(QStringLiteral("TransactionId"), state.transactionId);
     ini.setValue(QStringLiteral("Target"), state.target);
     ini.setValue(QStringLiteral("Backup"), state.backup);
     ini.setValue(QStringLiteral("Payload"), state.payload);
     ini.setValue(QStringLiteral("Sha256"), state.sha256);
+    ini.setValue(QStringLiteral("NewVersion"), state.newVersion);
+    ini.setValue(QStringLiteral("OldVersion"), state.oldVersion);
     ini.setValue(QStringLiteral("Phase"), state.phase);
     ini.setValue(QStringLiteral("Pid"), static_cast<uint>(state.pid));
     ini.endGroup();
     ini.sync();
-    return ini.status() == QSettings::NoError;
+    if (ini.status() != QSettings::NoError) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("写入状态文件失败（%1）：%2")
+                            .arg(stateFilePath())
+                            .arg(ini.status() == QSettings::AccessError
+                                     ? QStringLiteral("访问被拒绝")
+                                     : QStringLiteral("格式/存储错误"));
+        }
+        return false;
+    }
+    return true;
 }
 
 bool UpdateConfig::readState(UpdateStateRecord *state)
@@ -200,14 +219,61 @@ bool UpdateConfig::readState(UpdateStateRecord *state)
 
     QSettings ini(stateFilePath(), QSettings::IniFormat);
     ini.beginGroup(QStringLiteral("UpdateState"));
+    state->transactionId = ini.value(QStringLiteral("TransactionId")).toString();
     state->target = ini.value(QStringLiteral("Target")).toString();
     state->backup = ini.value(QStringLiteral("Backup")).toString();
     state->payload = ini.value(QStringLiteral("Payload")).toString();
     state->sha256 = ini.value(QStringLiteral("Sha256")).toString();
+    state->newVersion = ini.value(QStringLiteral("NewVersion")).toString();
+    state->oldVersion = ini.value(QStringLiteral("OldVersion")).toString();
     state->phase = ini.value(QStringLiteral("Phase")).toString();
     state->pid = ini.value(QStringLiteral("Pid"), 0).toUInt();
     ini.endGroup();
-    return !state->target.isEmpty();
+    return ini.status() == QSettings::NoError && !state->target.isEmpty();
+}
+
+bool UpdateConfig::verifyState(const UpdateStateRecord &expected, QString *errorOut)
+{
+    if (errorOut)
+        errorOut->clear();
+    UpdateStateRecord actual;
+    if (!readState(&actual)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("无法重新读取状态文件：%1").arg(stateFilePath());
+        return false;
+    }
+
+    auto checkField = [&](const char *name, const QString &want, const QString &got) -> bool {
+        if (want == got)
+            return true;
+        if (errorOut) {
+            *errorOut = QStringLiteral("状态文件字段 %1 与本次更新事务不一致")
+                            .arg(QString::fromLatin1(name));
+        }
+        return false;
+    };
+    if (!checkField("TransactionId", expected.transactionId, actual.transactionId))
+        return false;
+    if (!checkField("Target", expected.target, actual.target))
+        return false;
+    if (!checkField("Backup", expected.backup, actual.backup))
+        return false;
+    if (!checkField("Payload", expected.payload, actual.payload))
+        return false;
+    if (!checkField("Sha256", expected.sha256, actual.sha256))
+        return false;
+    if (!checkField("NewVersion", expected.newVersion, actual.newVersion))
+        return false;
+    if (!checkField("OldVersion", expected.oldVersion, actual.oldVersion))
+        return false;
+    if (!checkField("Phase", expected.phase, actual.phase))
+        return false;
+    if (expected.pid != actual.pid) {
+        if (errorOut)
+            *errorOut = QStringLiteral("状态文件字段 Pid 与本次更新事务不一致");
+        return false;
+    }
+    return true;
 }
 
 void UpdateConfig::clearState()
@@ -423,27 +489,17 @@ void *UpdateGate::createUpdateGate(const QString &targetExe, QString *errorOut)
 #ifdef _WIN32
     const QString name = gateEventNameFor(targetExe);
     const std::wstring wideName = name.toStdWString();
+    // 更新门只由主程序创建；先保持未置位，收到更新器 READY 后再由主程序置位。
     HANDLE handle = createNamedEventInternal(wideName, TRUE, FALSE);
     if (!handle) {
         if (errorOut)
             *errorOut = QStringLiteral("无法创建更新状态对象：%1").arg(winErrorText(GetLastError()));
         return nullptr;
     }
-
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (WaitForSingleObject(handle, 0) == WAIT_OBJECT_0) {
-            CloseHandle(handle);
-            if (errorOut)
-                *errorOut = QStringLiteral("另一个更新正在进行，请稍候再试。");
-            return nullptr;
-        }
-    }
-
-    if (!SetEvent(handle)) {
-        const DWORD error = GetLastError();
         CloseHandle(handle);
         if (errorOut)
-            *errorOut = QStringLiteral("无法进入更新状态：%1").arg(winErrorText(error));
+            *errorOut = QStringLiteral("另一个更新正在进行，请稍候再试。");
         return nullptr;
     }
     return handle;
@@ -455,28 +511,78 @@ void *UpdateGate::createUpdateGate(const QString &targetExe, QString *errorOut)
 #endif
 }
 
-void *UpdateGate::openOrCreateUpdateGateByName(const QString &name, QString *errorOut)
+bool UpdateGate::setUpdateGate(void *handle, bool signaled, QString *errorOut)
+{
+    if (errorOut)
+        errorOut->clear();
+#ifdef _WIN32
+    if (!handle) {
+        if (errorOut)
+            *errorOut = QStringLiteral("更新门句柄为空。");
+        return false;
+    }
+    HANDLE eventHandle = static_cast<HANDLE>(handle);
+    const BOOL ok = signaled ? SetEvent(eventHandle) : ResetEvent(eventHandle);
+    if (!ok) {
+        if (errorOut)
+            *errorOut = QStringLiteral("更新更新门状态失败：%1").arg(winErrorText(GetLastError()));
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(handle)
+    Q_UNUSED(signaled)
+    if (errorOut)
+        *errorOut = QStringLiteral("仅支持 Windows。");
+    return false;
+#endif
+}
+
+void *UpdateGate::openUpdateGateByName(const QString &name, QString *errorOut)
 {
     if (errorOut)
         errorOut->clear();
 #ifdef _WIN32
     if (name.isEmpty()) {
         if (errorOut)
-            *errorOut = QStringLiteral("更新状态对象名称为空。");
+            *errorOut = QStringLiteral("更新门名称为空。");
         return nullptr;
     }
     const std::wstring wideName = name.toStdWString();
-    HANDLE handle = createNamedEventInternal(wideName, TRUE, FALSE);
+    HANDLE handle = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, wideName.c_str());
     if (!handle) {
-        if (errorOut)
-            *errorOut = QStringLiteral("无法打开更新状态对象：%1").arg(winErrorText(GetLastError()));
+        if (errorOut) {
+            *errorOut = QStringLiteral("无法打开主程序创建的更新门（对象不存在或已失效）：%1")
+                            .arg(winErrorText(GetLastError()));
+        }
         return nullptr;
     }
-    if (!SetEvent(handle)) {
-        const DWORD error = GetLastError();
-        CloseHandle(handle);
+    return handle;
+#else
+    Q_UNUSED(name)
+    if (errorOut)
+        *errorOut = QStringLiteral("仅支持 Windows。");
+    return nullptr;
+#endif
+}
+
+void *UpdateGate::openNamedEvent(const QString &name, QString *errorOut)
+{
+    if (errorOut)
+        errorOut->clear();
+#ifdef _WIN32
+    if (name.isEmpty()) {
         if (errorOut)
-            *errorOut = QStringLiteral("无法设置更新状态：%1").arg(winErrorText(error));
+            *errorOut = QStringLiteral("命名事件名称为空。");
+        return nullptr;
+    }
+    const std::wstring wideName = name.toStdWString();
+    HANDLE handle = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, wideName.c_str());
+    if (!handle) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("无法打开主程序创建的同步事件（对象不存在或已失效）：%1")
+                            .arg(winErrorText(GetLastError()));
+        }
         return nullptr;
     }
     return handle;

@@ -34,10 +34,13 @@ bool isNewer(const QString &candidate, const QString &baseline);
 // 自动更新相关的配置、临时文件路径与更新状态记录。
 // 配置写在现有 BGAssistant.ini 的 [Update] 分组里，位置规则与程序其它配置一致。
 struct UpdateStateRecord {
+    QString transactionId;
     QString target;
     QString backup;
     QString payload;
     QString sha256;
+    QString newVersion;
+    QString oldVersion;
     QString phase;
     quint32 pid = 0;   // 写入该状态的更新器进程 PID
 };
@@ -62,8 +65,10 @@ QString updaterFilePath();    // updateDir/updater.exe
 QString stateFilePath();      // updateDir/update-state.ini
 
 // 更新过程状态记录，用于更新器异常退出后的清理/恢复判断。
-bool writeState(const UpdateStateRecord &state);
+// 写入后需调用 verifyState() 重新读取校验，确认事务信息确实持久化。
+bool writeState(const UpdateStateRecord &state, QString *errorOut = nullptr);
 bool readState(UpdateStateRecord *state);
+bool verifyState(const UpdateStateRecord &expected, QString *errorOut = nullptr);
 void clearState();
 
 // 在目标 EXE 同目录生成一个当前不存在的唯一备份文件名。
@@ -100,13 +105,17 @@ bool sameExecutablePath(const QString &left, const QString &right);
 QString gateEventNameFor(const QString &targetExe);
 QString launchMutexNameFor(const QString &targetExe);
 
-// 普通模式入口：创建/置位更新门事件。返回的事件句柄交给 closeUpdateGate 释放。
-// 若另一个更新已在进行，返回 nullptr 并回填 errorOut。
+// 普通模式入口：创建本次更新的更新门事件（初始未置位，由主程序收到 READY 后置位）。
+// 返回的事件句柄交给 closeUpdateGate 释放。若另一个更新已在进行，返回 nullptr 并回填 errorOut。
 void *createUpdateGate(const QString &targetExe, QString *errorOut = nullptr);
-
-// 更新器模式使用：按名称打开或创建更新门事件，并确保其处于置位状态。
-void *openOrCreateUpdateGateByName(const QString &name, QString *errorOut = nullptr);
+bool setUpdateGate(void *handle, bool signaled, QString *errorOut = nullptr);
 void closeUpdateGate(void *handle);
+
+// 更新器模式使用：按名称打开主程序已经创建的更新门事件；不存在时失败，绝不自行创建。
+void *openUpdateGateByName(const QString &name, QString *errorOut = nullptr);
+
+// 打开主程序已经创建的命名事件（READY/COMMIT/CANCEL/ACK/启动确认）；不存在时失败，绝不自行创建。
+void *openNamedEvent(const QString &name, QString *errorOut = nullptr);
 
 // 通知一个命名事件（新版启动确认事件等）。
 bool signalEventByName(const QString &eventName);
